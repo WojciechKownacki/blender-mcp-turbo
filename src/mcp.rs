@@ -27,6 +27,9 @@ const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
 const UNSUPPORTED_VERSION: i32 = -32022;
 
+/// Memory that stays reserved for the next message.
+const LINE_KEPT: usize = 1 << 20;
+
 /// Codex reads the first 512 characters when it decides how to use a server, Claude Code the
 /// first 4096 to know when to look for these tools.
 const INSTRUCTIONS: &str = "Models, shades, animates and renders in the user's running Blender. \
@@ -203,6 +206,7 @@ impl Server {
         let mut line = Vec::new();
         while !self.stopped.load(Ordering::Relaxed) {
             line.clear();
+            line.shrink_to(LINE_KEPT); // after a message with a whole mesh in it
             if input.read_until(b'\n', &mut line)? == 0 {
                 break;
             }

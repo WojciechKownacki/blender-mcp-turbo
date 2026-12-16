@@ -40,8 +40,8 @@ blender-mcp - lets Codex and Claude Code work in Blender
 /// The name under which `start` and `status` connect.
 const MYSELF: &str = "blender-mcp";
 
-/// Requests hold whole scenes, so a small buffer would mean thousands of reads.
-const INPUT_BUFFER: usize = 1 << 20;
+/// Requests may hold whole meshes, and a small buffer would mean thousands of reads.
+const INPUT_BUFFER: usize = 1 << 16;
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();

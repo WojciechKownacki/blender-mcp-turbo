@@ -412,3 +412,37 @@ fn a_million_vertices_pass_at_once() {
     assert_eq!(report["objects"][0]["mesh"]["quads"], 1_000_000);
     assert!(report["objects"][0]["mesh"]["flipped_neighbours"].is_null());
 }
+
+/// Every JSON block in the skills is a list of steps that an assistant may copy.
+#[test]
+#[ignore = "needs a running Blender"]
+fn the_examples_in_the_skills_work() {
+    let (_turn, mut client) = blender(CLAUDE);
+    let mut folders =
+        vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/blender/skills")];
+    let (mut tried, mut wrong) = (0, Vec::new());
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+            for block in text.split("```json\n").skip(1) {
+                let block = block.split("```").next().unwrap();
+                let steps: Value = serde_json::from_str(block)
+                    .unwrap_or_else(|error| panic!("{}: {error}\n{block}", path.display()));
+                client.call("replace_file", json!({ "action": "new" }));
+                let result = client.raw("run", json!({ "steps": steps }));
+                if result["isError"] == true {
+                    let name = path.file_name().unwrap().to_string_lossy();
+                    wrong.push(format!("{name}: {}", result["content"][0]["text"]));
+                }
+                tried += 1;
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(tried > 10, "{tried}");
+}

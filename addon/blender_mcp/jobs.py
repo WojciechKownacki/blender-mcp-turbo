@@ -21,7 +21,7 @@ from . import waker
 
 WAIT = 0.005  # longest wait in one tick; Blender would have slept as long
 LINGER = 0.002  # after serving a request, wait this long for the next one before redrawing
-SLICE = (0.012, 0.05)  # shortest and longest time one tick may work before Blender redraws
+SLICE = (0.004, 0.05)  # shortest and longest time one tick may work before Blender redraws
 ATTENTIVE = 600.0  # seconds after the last request during which the pump waits for the next
 REST = 0.05  # timer interval with a client that has been silent for longer than that
 EMPTY = 0.2  # timer interval without any client
@@ -372,9 +372,9 @@ def _tick():
     if not _clients and not _writes:
         save_undo()
         return EMPTY
-    # Redrawing a heavy scene takes long; give work a fair share of the time then.
+    # As long as the last redraw took, so that a heavy scene slows work down by half at most.
     redraw = began - _tick_ended
-    until = began + min(max(SLICE[0], 3 * redraw), SLICE[1])
+    until = began + min(max(SLICE[0], redraw), SLICE[1])
 
     worked = _work(until)
     while worked and not _writes and _waker.wait(LINGER) and time.perf_counter() < until:

@@ -55,9 +55,12 @@ def socket_named(sockets, key, node):
 
 
 def load_image(path):
+    """An image by name, if this file has it already, or from disk."""
+    if path in bpy.data.images:
+        return bpy.data.images[path]
     path = os.path.abspath(bpy.path.abspath(path))
     if not os.path.isfile(path):
-        raise ToolError(f"no file at {path}")
+        raise ToolError(f"no image and no file at {path}")
     return bpy.data.images.load(path, check_existing=True)
 
 
@@ -78,7 +81,9 @@ def link_image(tree, socket, path, as_color):
 
 
 def material_for(value):
-    """A material by name, or one described in place by the keys of the 'material' step."""
+    """A material, the name of one, or one described in place by the keys of the 'material' step."""
+    if isinstance(value, bpy.types.Material):
+        return value
     if isinstance(value, dict):
         return bpy.data.materials[material(None, **value)["name"]]
     return find(bpy.data.materials, value, "material")
