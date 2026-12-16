@@ -1,0 +1,33 @@
+{
+  "name": "blender",
+  "version": "1.0.0",
+  "description": "Model, shade, animate and render in your running Blender. One call builds a whole model, one call shows it from every side.",
+  "author": { "name": "Wojciech Kownacki", "url": "https://github.com/WojciechKownacki" },
+  "homepage": "https://github.com/WojciechKownacki/blender-mcp-rust",
+  "repository": "https://github.com/WojciechKownacki/blender-mcp-rust",
+  "license": "MIT",
+  "keywords": ["blender", "3d", "modeling", "animation", "rendering"],
+  "skills": "./skills/",
+  "mcpServers": {
+    "blender": {
+      "command": "./server/blender-mcp",
+      "cwd": ".",
+      "startup_timeout_sec": 10,
+      "tool_timeout_sec": 3600
+    }
+  },
+  "interface": {
+    "displayName": "Blender",
+    "shortDescription": "Build 3D models in your running Blender",
+    "longDescription": "Connects to the Blender that is open on your computer. Builds meshes, curves, materials, node graphs, rigs and animations in single calls, checks them from several angles, renders, and imports or exports the common 3D formats.",
+    "developerName": "Wojciech Kownacki",
+    "category": "Design",
+    "capabilities": ["Interactive", "Write"],
+    "websiteURL": "https://github.com/WojciechKownacki/blender-mcp-rust",
+    "defaultPrompt": [
+      "Model a wooden chair with rounded edges and show it from four sides",
+      "Give the selected object a weathered copper material",
+      "Check the selected mesh for problems and fix them"
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "blender-mcp",
+  "description": "Blender for Claude Code",
+  "owner": { "name": "Wojciech Kownacki" },
+  "plugins": [
+    {
+      "name": "blender",
+      "source": "./plugins/blender",
+      "description": "Model, shade, animate and render in your running Blender"
+    }
+  ]
+}

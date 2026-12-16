@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.gif binary
+*.blend binary
+*.exe binary
+plugins/blender/server/blender-mcp-* binary

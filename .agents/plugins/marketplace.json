@@ -1,0 +1,12 @@
+{
+  "name": "blender-mcp",
+  "interface": { "displayName": "Blender MCP" },
+  "plugins": [
+    {
+      "name": "blender",
+      "source": { "source": "local", "path": "./plugins/blender" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Design"
+    }
+  ]
+}

@@ -1,0 +1,293 @@
+[
+  {
+    "area": "Modelling: shapes described in one step",
+    "steps": [
+      {"op": "box", "name": "Box", "size": [1, 2, 3], "cuts": 2},
+      {"op": "cylinder", "name": "Cylinder", "radius": 1, "radius_top": 0.5, "height": 2, "segments": 24},
+      {"op": "sphere", "name": "Ball", "radius": 1, "quads": 8},
+      {"op": "torus", "name": "Ring", "radius": 1, "tube": 0.2},
+      {"op": "plane", "name": "Floor", "size": [4, 4], "cuts": 3},
+      {"op": "lathe", "name": "Vase", "profile": [[0.3, 0], [0.5, 0.5], [0.2, 1], [0.3, 1.2]], "profile_steps": 8},
+      {"op": "sweep", "name": "Pipe", "path": [[0, 0, 0], [0, 0, 1], [1, 0, 1]], "radius": 0.1, "path_steps": 8},
+      {"op": "loft", "name": "Hull", "sections": [[[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0.2, 0.2, 1], [0.8, 0.2, 1], [0.8, 0.8, 1], [0.2, 0.8, 1]]]},
+      {"op": "extrude", "name": "Plate", "outline": [[0, 0], [2, 0], [2, 1], [1, 1], [1, 2], [0, 2]], "height": 0.2},
+      {"op": "surface", "name": "Wave", "x": "u", "y": "v", "z": "sin(u)*cos(v)", "u": [0, 6], "v": [0, 6], "segments": [40, 40]},
+      {"op": "terrain", "name": "Hills", "size": [50, 50], "cuts": 60, "height": "3*fbm(x/10,y/10,5)"},
+      {"op": "mesh", "name": "Tetra", "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], "faces": [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]]}
+    ],
+    "expect": {"data.objects[\"Box\"].dimensions": [1, 2, 3], "data.objects[\"Plate\"].dimensions": [2, 2, 0.2], "data.objects[\"Tetra\"].type": "MESH"}
+  },
+  {
+    "area": "Modelling: editing a mesh by what its parts are",
+    "steps": [
+      {"op": "box", "name": "Block", "size": [2, 2, 1]},
+      {"op": "bmesh", "target": "Block", "do": [
+        {"op": "inset", "on": {"faces": {"normal": [0, 0, 1]}}, "thickness": 0.2},
+        {"op": "extrude", "on": {"faces": "new"}, "by": -0.5},
+        {"op": "bevel", "on": {"edges": {"sharp": 60, "along": [0, 0, 1]}}, "offset": 0.1, "segments": 3, "affect": "EDGES"},
+        {"op": "subdivide_edges", "on": {"edges": {"along": [1, 0, 0], "min": [null, null, 0.4]}}, "cuts": 1},
+        {"op": "mark", "on": {"edges": {"sharp": 30}}, "crease": 0.5, "seam": true},
+        {"op": "recalc_face_normals", "on": {"faces": "all"}}
+      ]},
+      {"op": "box", "name": "Second", "size": 0.5, "location": [3, 0, 0]},
+      {"op": "join", "target": ["Block", "Second"], "name": "Both"},
+      {"op": "edit", "target": "Both", "origin": "bottom", "apply": "transform"}
+    ],
+    "expect": {"data.objects[\"Both\"].type": "MESH"}
+  },
+  {
+    "area": "Modelling: edit mode operators",
+    "steps": [
+      {"op": "plane", "name": "Sheet", "size": [2, 2], "cuts": 4},
+      {"op": "op", "id": "mesh.subdivide", "target": "Sheet", "mode": "EDIT", "elements": "all", "args": {"number_cuts": 1}},
+      {"op": "op", "id": "mesh.poke", "target": "Sheet", "mode": "EDIT", "elements": {"faces": {"nearest": [0, 0, 0]}}},
+      {"op": "op", "id": "transform.translate", "target": "Sheet", "mode": "EDIT", "elements": {"verts": {"nearest": [0.1, 0.1, 0]}}, "args": {"value": [0, 0, 1]}}
+    ],
+    "expect": {"data.objects[\"Sheet\"].dimensions": [2, 2, 1]}
+  },
+  {
+    "area": "Curves, text and surfaces",
+    "steps": [
+      {"op": "curve", "name": "Cable", "points": [[0, 0, 0], [1, 0, 1], [2, 0, 0]], "radius": 0.05},
+      {"op": "curve", "name": "Washer", "flat": true, "extrude": 0.1, "kind": "POLY", "splines": [[[1, 1], [-1, 1], [-1, -1], [1, -1]], [[0.5, 0.5], [0.5, -0.5], [-0.5, -0.5], [-0.5, 0.5]]]},
+      {"op": "text", "name": "Title", "text": "Hello", "size": 0.5, "extrude": 0.05, "bevel": 0.005},
+      {"op": "op", "id": "surface.primitive_nurbs_surface_sphere_add", "args": {"radius": 1}},
+      {"op": "edit", "target": "Title", "apply": "modifiers"},
+      {"op": "set", "path": "data.curves[\"Cable\"].splines[0].bezier_points[1].co", "value": [1, 0, 2]}
+    ],
+    "expect": {"data.objects[\"Title\"].type": "MESH", "data.curves[\"Washer\"].dimensions": "2D"}
+  },
+  {
+    "area": "Metaballs, lattices and volumes",
+    "steps": [
+      {"op": "object", "type": "METABALL", "name": "Blob", "data": {"resolution": 0.1}},
+      {"op": "call", "path": "data.metaballs[\"Blob\"].elements.new", "args": ["BALL"], "as": "ball"},
+      {"op": "set", "path": "ball", "props": {"co": [0.5, 0, 0], "radius": 1.2}},
+      {"op": "object", "type": "LATTICE", "name": "Cage", "data": {"points_u": 4, "points_v": 4, "points_w": 4}},
+      {"op": "box", "name": "Caged", "size": 0.8, "cuts": 4, "modifiers": [{"type": "LATTICE", "object": "Cage"}]},
+      {"op": "set", "path": "data.lattices[\"Cage\"].points[0].co_deform", "value": [-1, -1, -1]},
+      {"op": "object", "type": "VOLUME", "name": "Fog"}
+    ],
+    "expect": {"data.objects[\"Cage\"].type": "LATTICE", "data.metaballs[\"Blob\"].elements[0].radius": 1.2}
+  },
+  {
+    "area": "Modifiers",
+    "steps": [
+      {"op": "box", "name": "Cutter", "size": 1, "location": [0.5, 0.5, 0.5]},
+      {"op": "box", "name": "Part", "size": 1, "modifiers": [
+        {"type": "BOOLEAN", "name": "Cut", "object": "Cutter", "operation": "DIFFERENCE", "solver": "EXACT"},
+        {"type": "BEVEL", "width": 0.02, "segments": 2, "limit_method": "ANGLE"},
+        {"type": "ARRAY", "name": "Row", "count": 3, "relative_offset_displace": [1.2, 0, 0]},
+        {"type": "MIRROR", "use_axis": [false, true, false]},
+        {"type": "SUBSURF", "levels": 1, "render_levels": 2}
+      ]},
+      {"op": "modifier", "target": "Part", "name": "Cut", "apply": true},
+      {"op": "modifier", "target": "Part", "name": "Row", "count": 2},
+      {"op": "modifier", "target": "Part", "name": "Mirror", "remove": true}
+    ],
+    "expect": {"data.objects[\"Part\"].modifiers[\"Row\"].count": 2, "data.objects[\"Part\"].modifiers": ["Bevel", "Row", "Subsurf"]}
+  },
+  {
+    "area": "Sculpting and remeshing",
+    "steps": [
+      {"op": "sphere", "name": "Clay", "radius": 1, "quads": 24},
+      {"op": "op", "id": "sculpt.mesh_filter", "target": "Clay", "mode": "SCULPT", "args": {"type": "RANDOM", "strength": 0.5}},
+      {"op": "set", "path": "data.meshes[\"Clay\"].remesh_voxel_size", "value": 0.08},
+      {"op": "op", "id": "object.voxel_remesh", "target": "Clay"},
+      {"op": "modifier", "target": "Clay", "type": "DECIMATE", "ratio": 0.5}
+    ],
+    "expect": {"data.objects[\"Clay\"].modifiers[0].ratio": 0.5}
+  },
+  {
+    "area": "UV unwrapping",
+    "steps": [
+      {"op": "box", "name": "Crate", "size": 1},
+      {"op": "op", "id": "uv.smart_project", "target": "Crate", "mode": "EDIT", "elements": "all", "args": {"island_margin": 0.02}},
+      {"op": "op", "id": "uv.pack_islands", "target": "Crate", "mode": "EDIT", "elements": "all", "args": {"margin": 0.01}},
+      {"op": "bmesh", "target": "Crate", "do": [{"op": "mark", "on": {"edges": {"sharp": 45}}, "seam": true}]},
+      {"op": "op", "id": "uv.unwrap", "target": "Crate", "mode": "EDIT", "elements": "all", "args": {"method": "ANGLE_BASED"}}
+    ],
+    "expect": {"data.meshes[\"Crate\"].uv_layers": ["UVMap"]}
+  },
+  {
+    "area": "Texture painting and baking",
+    "steps": [
+      {"op": "set", "path": "scene.render.engine", "value": "CYCLES"},
+      {"op": "set", "path": "scene.cycles.samples", "value": 1},
+      {"op": "plane", "name": "Canvas", "size": [1, 1], "material": {"name": "Painted", "color": "#3366cc"}},
+      {"op": "call", "path": "data.images.new", "args": ["Baked", 64, 64], "as": "picture"},
+      {"op": "nodes", "tree": "material:Painted", "nodes": {"Target": {"type": "TexImage", "image": "Baked"}}},
+      {"op": "set", "path": "data.materials[\"Painted\"].node_tree.nodes.active", "value": "Target"},
+      {"op": "op", "id": "object.bake", "target": "Canvas", "args": {"type": "DIFFUSE", "pass_filter": ["COLOR"]}},
+      {"op": "op", "id": "paint.vertex_color_set", "target": "Canvas", "mode": "VERTEX_PAINT"}
+    ],
+    "expect": {"data.images[\"Baked\"].is_dirty": true}
+  },
+  {
+    "area": "Materials and shader nodes",
+    "steps": [
+      {"op": "sphere", "name": "Marble", "radius": 1, "material": {"name": "Stone", "color": "#dddddd", "roughness": 0.3, "coat": 0.5, "subsurface_radius": [0.1, 0.1, 0.1]}},
+      {"op": "nodes", "tree": "material:Stone", "nodes": {
+        "Noise": {"type": "TexNoise", "noise_dimensions": "3D", "inputs": {"Scale": 4, "Detail": 8}},
+        "Ramp": {"type": "ValToRGB", "ramp": [[0.4, "#202020"], [0.55, "#e8e4da"]]},
+        "Bump": {"type": "Bump", "inputs": {"Strength": 0.2}}
+      }, "links": ["Noise.Fac -> Ramp.Fac", "Ramp.Color -> BsdfPrincipled.Base Color", "Noise.Fac -> Bump.Height", "Bump.Normal -> BsdfPrincipled.Normal"]},
+      {"op": "material", "name": "Glow", "emission": "#ffaa33", "emission_strength": 5},
+      {"op": "material", "name": "Glass", "transmission": 1, "ior": 1.45, "roughness": 0}
+    ],
+    "expect": {"data.materials[\"Stone\"].node_tree.nodes[\"Noise\"].noise_dimensions": "3D", "data.objects[\"Marble\"].material_slots[0].material.name": "Stone"}
+  },
+  {
+    "area": "Geometry nodes",
+    "steps": [
+      {"op": "plane", "name": "Meadow", "size": [5, 5], "cuts": 4},
+      {"op": "nodes", "tree": "geometry:Scatter", "interface": [{"name": "Density", "type": "Float", "default_value": 2}], "nodes": {
+        "Points": {"type": "DistributePointsOnFaces"},
+        "Stem": {"type": "MeshCone", "inputs": {"Vertices": 6, "Radius Bottom": 0.05, "Depth": 0.4}},
+        "Place": {"type": "InstanceOnPoints"},
+        "Join": {"type": "JoinGeometry"}
+      }, "links": ["Group Input.Geometry -> Points.Mesh", "Group Input.Density -> Points.Density", "Points.Points -> Place.Points", "Stem.Mesh -> Place.Instance", "Place.Instances -> Join.Geometry", "Group Input.Geometry -> Join.Geometry", "Join.Geometry -> Group Output.Geometry"], "target": "Meadow"},
+      {"op": "modifier", "target": "Meadow", "name": "Scatter", "inputs": {"Density": 5}}
+    ],
+    "expect": {"data.objects[\"Meadow\"].modifiers[0].type": "NODES"}
+  },
+  {
+    "area": "Compositor",
+    "steps": [
+      {"op": "nodes", "tree": "compositor", "nodes": {
+        "Render": {"type": "RLayers"},
+        "Glow": {"type": "Glare"},
+        "Grade": {"type": "BrightContrast", "inputs": {"Contrast": 0.1}}
+      }, "links": ["Render.Image -> Glow.Image", "Glow.Image -> Grade.Image", "Grade.Image -> Group Output.Image"]},
+      {"op": "set", "path": "scene.render.use_compositing", "value": true}
+    ],
+    "expect": {"scene.compositing_node_group.nodes[\"Grade\"].name": "Grade"}
+  },
+  {
+    "area": "Rigging, constraints and weights",
+    "steps": [
+      {"op": "cylinder", "name": "Arm", "radius": 0.1, "height": 2, "cuts": 10, "location": [0, 0, 1]},
+      {"op": "armature", "name": "Rig", "bones": [
+        {"name": "Upper", "head": [0, 0, 0], "tail": [0, 0, 1]},
+        {"name": "Lower", "head": [0, 0, 1], "tail": [0, 0, 2], "parent": "Upper"},
+        {"name": "Goal", "head": [0, 0.6, 1.6], "tail": [0, 1, 1.6]}
+      ]},
+      {"op": "op", "id": "object.parent_set", "target": ["Arm", "Rig"], "active": "Rig", "args": {"type": "ARMATURE_AUTO"}},
+      {"op": "call", "path": "data.objects[\"Rig\"].pose.bones[\"Lower\"].constraints.new", "args": ["IK"], "as": "ik"},
+      {"op": "set", "path": "ik", "props": {"target": "Rig", "subtarget": "Goal", "chain_count": 2}},
+      {"op": "weights", "target": "Arm", "groups": {"Tip": {"on": {"verts": {"min": [null, null, 0.9]}}, "weight": 0.5}}}
+    ],
+    "expect": {"data.objects[\"Arm\"].parent.name": "Rig", "data.objects[\"Arm\"].vertex_groups": ["Upper", "Lower", "Goal", "Tip"], "data.objects[\"Rig\"].pose.bones[\"Lower\"].constraints[0].subtarget": "Goal"}
+  },
+  {
+    "area": "Animation, drivers and NLA",
+    "steps": [
+      {"op": "sphere", "name": "Bouncer", "radius": 0.3},
+      {"op": "keys", "target": "Bouncer", "property": "location", "keys": [[1, [0, 0, 2]], [12, [0, 0, 0.3]], [24, [0, 0, 2]]], "cyclic": true},
+      {"op": "keys", "target": "Bouncer", "property": "rotation", "keys": [[1, [0, 0, 0]], [24, [0, 360, 0]]], "interpolation": "LINEAR"},
+      {"op": "light", "name": "Lamp", "type": "POINT"},
+      {"op": "keys", "path": "data.lights[\"Lamp\"]", "property": "energy", "keys": [[1, 0], [24, 100]]},
+      {"op": "box", "name": "Follower", "size": 0.2},
+      {"op": "call", "path": "data.objects[\"Follower\"].driver_add", "args": ["location", 2], "as": "curve"},
+      {"op": "set", "path": "curve.driver.expression", "value": "frame / 10"},
+      {"op": "call", "path": "data.objects[\"Bouncer\"].animation_data.nla_tracks.new", "as": "track"}
+    ],
+    "expect": {"data.objects[\"Bouncer\"].animation_data.nla_tracks[0].name": "NlaTrack"}
+  },
+  {
+    "area": "Shape keys",
+    "steps": [
+      {"op": "sphere", "name": "Face", "radius": 1, "quads": 8},
+      {"op": "shape_key", "target": "Face", "name": "Smile", "value": 0.5, "do": [{"op": "transform", "on": {"verts": {"max": [null, null, -0.5]}}, "by": [0, 0, 0.3]}]},
+      {"op": "keys", "path": "data.objects[\"Face\"].data.shape_keys.key_blocks[\"Smile\"]", "property": "value", "keys": [[1, 0], [10, 1]]}
+    ],
+    "expect": {"data.objects[\"Face\"].data.shape_keys.key_blocks": ["Basis", "Smile"]}
+  },
+  {
+    "area": "Physics and simulation",
+    "steps": [
+      {"op": "plane", "name": "Ground", "size": [10, 10]},
+      {"op": "op", "id": "rigidbody.object_add", "target": "Ground", "args": {"type": "PASSIVE"}},
+      {"op": "box", "name": "Falling", "size": 1, "location": [0, 0, 3]},
+      {"op": "op", "id": "rigidbody.object_add", "target": "Falling", "args": {"type": "ACTIVE"}},
+      {"op": "plane", "name": "Cloth", "size": [2, 2], "cuts": 10, "location": [3, 0, 2], "modifiers": [{"type": "CLOTH", "settings.quality": 4}, {"type": "COLLISION"}]},
+      {"op": "box", "name": "Tank", "size": 2, "location": [-4, 0, 1], "modifiers": [{"type": "FLUID", "fluid_type": "DOMAIN", "domain_settings.resolution_max": 16}]},
+      {"op": "op", "id": "object.effector_add", "args": {"type": "WIND"}},
+      {"op": "set", "path": "scene.rigidbody_world.point_cache.frame_end", "value": 20}
+    ],
+    "expect": {"data.objects[\"Falling\"].rigid_body.type": "ACTIVE", "data.objects[\"Cloth\"].modifiers[0].settings.quality": 4, "data.objects[\"Tank\"].modifiers[0].domain_settings.resolution_max": 16}
+  },
+  {
+    "area": "Particles and hair",
+    "steps": [
+      {"op": "sphere", "name": "Head", "radius": 1},
+      {"op": "modifier", "target": "Head", "type": "PARTICLE_SYSTEM", "name": "Fur"},
+      {"op": "set", "path": "data.objects[\"Head\"].particle_systems[0].settings", "props": {"type": "HAIR", "count": 100, "hair_length": 0.2}},
+      {"op": "sphere", "name": "Scalp", "radius": 1, "location": [3, 0, 0]},
+      {"op": "object", "type": "CURVES", "name": "Strands", "data": {"surface": "Scalp"}, "parent": "Scalp"}
+    ],
+    "expect": {"data.objects[\"Head\"].particle_systems[0].settings.count": 100, "data.hair_curves[\"Strands\"].surface.name": "Scalp"}
+  },
+  {
+    "area": "Grease Pencil",
+    "steps": [
+      {"op": "strokes", "name": "Sketch", "strokes": [{"points": [[0, 0, 0], [0.5, 0, 0.5], [1, 0, 0]], "radius": 0.02}, {"points": [[0, 0, 1], [1, 0, 1], [1, 0, 2]], "closed": true}]},
+      {"op": "strokes", "target": "Sketch", "layer": "Notes", "frame": 10, "strokes": [{"points": [[0, 0, 0], [0, 0, 1]]}]},
+      {"op": "modifier", "target": "Sketch", "type": "GREASE_PENCIL_NOISE"}
+    ],
+    "expect": {"data.objects[\"Sketch\"].data.layers": ["Lines", "Notes"]}
+  },
+  {
+    "area": "Video editing",
+    "steps": [
+      {"op": "op", "id": "sequencer.effect_strip_add", "args": {"type": "COLOR", "frame_start": 1, "length": 24, "channel": 1, "color": [1, 0, 0]}},
+      {"op": "op", "id": "sequencer.effect_strip_add", "args": {"type": "TEXT", "frame_start": 1, "length": 24, "channel": 2}},
+      {"op": "set", "path": "scene.sequence_editor.strips[1].text", "value": "Hello"}
+    ],
+    "expect": {"scene.sequence_editor.strips[1].text": "Hello"}
+  },
+  {
+    "area": "Lights, cameras and world",
+    "steps": [
+      {"op": "box", "name": "Subject", "size": 1},
+      {"op": "light", "name": "Sun", "type": "SUN", "power": 3, "size": 2, "rotation": [45, 0, 30]},
+      {"op": "light", "name": "Soft", "type": "AREA", "power": 200, "size": [2, 1], "location": [3, -3, 3], "look_at": "Subject", "color": "#ffe0c0"},
+      {"op": "light", "name": "Beam", "type": "SPOT", "power": 500, "location": [0, 0, 4], "data": {"spot_blend": 0.4}},
+      {"op": "camera", "name": "Shot", "location": [4, -4, 3], "look_at": "Subject", "lens": 70, "data": {"dof.use_dof": true, "dof.focus_object": "Subject", "dof.aperture_fstop": 2.8}},
+      {"op": "world", "sky": true, "strength": 0.5},
+      {"op": "world", "color": "#202830", "strength": 1}
+    ],
+    "expect": {"scene.camera.name": "Shot", "data.cameras[\"Shot\"].dof.focus_object.name": "Subject", "data.lights[\"Soft\"].shape": "RECTANGLE"}
+  },
+  {
+    "area": "Collections, parents and instances",
+    "steps": [
+      {"op": "empty", "name": "Root", "location": [0, 0, 1]},
+      {"op": "box", "name": "Child", "size": 0.5, "location": [1, 0, 1], "parent": "Root", "collection": "Furniture/Chairs"},
+      {"op": "copy", "target": "Child", "offset": [1, 0, 0], "count": 3},
+      {"op": "edit", "target": "Root", "move": [0, 0, 1]},
+      {"op": "object", "type": "SPEAKER", "name": "Speaker"},
+      {"op": "empty", "name": "Copy", "location": [0, 5, 0], "props": {"instance_type": "COLLECTION", "instance_collection": "Chairs"}}
+    ],
+    "expect": {"data.objects[\"Child\"].matrix_world.translation": [1, 0, 2], "data.collections[\"Chairs\"].objects": ["Child", "Child.001", "Child.002", "Child.003"]}
+  },
+  {
+    "area": "Assets and custom properties",
+    "steps": [
+      {"op": "box", "name": "Brick", "size": [0.2, 0.1, 0.06], "props": {"[\"cost\"]": 2.5}},
+      {"op": "call", "path": "data.objects[\"Brick\"].asset_mark"},
+      {"op": "set", "path": "data.objects[\"Brick\"].asset_data.description", "value": "One brick"}
+    ],
+    "expect": {"data.objects[\"Brick\"].asset_data.description": "One brick", "data.objects[\"Brick\"][\"cost\"]": 2.5}
+  },
+  {
+    "area": "Motion tracking and masks",
+    "steps": [
+      {"op": "call", "path": "data.masks.new", "args": ["Matte"], "as": "mask"},
+      {"op": "call", "path": "mask.layers.new", "kwargs": {"name": "Shape"}, "as": "layer"},
+      {"op": "call", "path": "layer.splines.new", "as": "spline"},
+      {"op": "call", "path": "spline.points.add", "args": [3]}
+    ],
+    "expect": {"data.masks[\"Matte\"].layers": ["Shape"]}
+  }
+]
