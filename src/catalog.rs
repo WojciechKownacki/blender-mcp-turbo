@@ -22,25 +22,35 @@ struct Answer {
 
 pub struct Catalog {
     pub rows: Vec<Row>,
-    /// word -> (row, weight of the field it was found in)
-    words: HashMap<String, Vec<(u32, f32)>>,
-    /// Inverse length of each row, so that long texts do not win by size alone.
-    brevity: Vec<f32>,
+    words: HashMap<String, Vec<Posting>>,
+    /// How many different words the name of each row has.
+    name_lengths: Vec<f32>,
+}
+
+/// A word found in a row.
+struct Posting {
+    row: u32,
+    /// Of the most important field that has the word.
+    weight: f32,
+    in_name: bool,
 }
 
 /// Words that people use for things that Blender calls differently.
 const SYNONYMS: &[(&str, &[&str])] = &[
     ("align", &["orientation", "snap"]),
     ("attach", &["parent"]),
-    ("cloth", &["cloth", "fabric"]),
     ("combine", &["join", "union", "merge"]),
     ("copy", &["duplicate"]),
+    ("corner", &["bevel"]),
     ("cut", &["bisect", "knife", "boolean"]),
+    ("fabric", &["cloth"]),
+    ("fog", &["volume"]),
     ("glass", &["transmission", "refraction"]),
     ("hole", &["boolean", "inset"]),
-    ("merge", &["weld", "join", "remove_doubles"]),
+    ("merge", &["weld", "join"]),
     ("mesh", &["geometry"]),
     ("physics", &["rigidbody", "simulation"]),
+    ("reduce", &["decimate"]),
     ("round", &["bevel", "smooth"]),
     ("scatter", &["distribute", "instance"]),
     ("skeleton", &["armature", "bone"]),
@@ -75,35 +85,55 @@ fn split(text: &str) -> impl Iterator<Item = String> {
     })
 }
 
+/// Words that say nothing about what is wanted.
+const FILLERS: &[&str] = &[
+    "a", "an", "and", "as", "by", "do", "for", "from", "how", "i", "in", "into", "it", "of", "on",
+    "or", "the", "to", "with",
+];
+
+/// What a kind of row is worth. Things that a step can use directly come before the data types
+/// behind them, and the old nodes for brush textures last.
+fn usefulness(row: &Row) -> f32 {
+    match row.kind.as_str() {
+        _ if row.id.starts_with("TextureNode") => 0.5,
+        "modifier" | "constraint" => 1.2,
+        "type" => 0.75,
+        _ => 1.0,
+    }
+}
+
 impl Catalog {
     pub fn parse(answer: &str) -> Result<Catalog, String> {
         let Answer { rows } = serde_json::from_str(answer).map_err(|error| error.to_string())?;
-        let mut words: HashMap<String, Vec<(u32, f32)>> = HashMap::new();
-        let mut brevity = Vec::with_capacity(rows.len());
+        let mut words: HashMap<String, Vec<Posting>> = HashMap::new();
+        let mut name_lengths = Vec::with_capacity(rows.len());
         for (index, row) in rows.iter().enumerate() {
-            let mut best: HashMap<String, f32> = HashMap::new();
-            let mut count = 0;
+            let mut best: HashMap<String, (f32, bool)> = HashMap::new();
             for (text, weight) in [
-                (&row.id, 4.0),
-                (&row.name, 3.0),
+                (&row.name, 4.0),
+                (&row.id, 3.0),
+                (&row.kind, 1.5),
                 (&row.about, 1.0),
                 (&row.words, 0.7),
             ] {
                 for word in split(text) {
-                    count += 1;
-                    let entry = best.entry(word).or_default();
-                    *entry = entry.max(weight);
+                    best.entry(word).or_insert((weight, weight == 4.0));
                 }
             }
-            for (word, weight) in best {
-                words.entry(word).or_default().push((index as u32, weight));
+            let name_length = best.values().filter(|(_, in_name)| *in_name).count();
+            name_lengths.push(name_length.max(1) as f32);
+            for (word, (weight, in_name)) in best {
+                words.entry(word).or_default().push(Posting {
+                    row: index as u32,
+                    weight,
+                    in_name,
+                });
             }
-            brevity.push(1.0 / (4.0 + count as f32).ln());
         }
         Ok(Catalog {
             rows,
             words,
-            brevity,
+            name_lengths,
         })
     }
 
@@ -120,55 +150,82 @@ impl Catalog {
 
     /// The best rows for a query, best first.
     pub fn search(&self, query: &str, kind: Option<&str>, limit: usize) -> Vec<&Row> {
-        let mut scores: HashMap<u32, f32> = HashMap::new();
-        let mut add = |word: &str, strength: f32| {
-            let Some(found) = self.words.get(word) else {
-                return false;
-            };
-            let rarity = (1.0 + self.rows.len() as f32 / found.len() as f32).ln();
-            for &(row, weight) in found {
-                *scores.entry(row).or_default() += weight * rarity * strength;
-            }
-            true
-        };
-        for word in split(query) {
-            let known = add(&word, 1.0);
-            if let Some((_, others)) = SYNONYMS.iter().find(|(name, _)| *name == word) {
-                for other in *others {
-                    add(other, 0.5);
+        #[derive(Default)]
+        struct Match {
+            score: f32,
+            /// Share of the query that was found, and of the name that was asked for.
+            wanted: f32,
+            named: f32,
+        }
+        let asked: Vec<String> = split(query)
+            .filter(|word| !FILLERS.contains(&word.as_str()))
+            .collect();
+        let mut matches: HashMap<u32, Match> = HashMap::new();
+        for word in &asked {
+            // Each row counts once per word of the query, with its best variant.
+            let mut found: HashMap<u32, (f32, bool)> = HashMap::new();
+            for (variant, strength) in self.variants(word) {
+                let postings = self.words.get(variant).map_or(&[][..], Vec::as_slice);
+                let rarity = (1.0 + self.rows.len() as f32 / (1 + postings.len()) as f32).ln();
+                for posting in postings {
+                    let score = posting.weight * rarity * strength;
+                    let best = found.entry(posting.row).or_default();
+                    *best = (best.0.max(score), best.1 || posting.in_name);
                 }
             }
-            if !known && word.len() >= 4 {
-                // An inflected or unfinished word: take what starts the same way.
-                let stem: String = word.chars().take(word.chars().count().min(6)).collect();
-                let similar: Vec<&String> = self
-                    .words
-                    .keys()
-                    .filter(|other| other.starts_with(&stem))
-                    .collect();
-                for other in similar {
-                    add(other, 0.6);
-                }
+            for (row, (score, in_name)) in found {
+                let entry = matches.entry(row).or_default();
+                entry.score += score;
+                entry.wanted += 1.0 / asked.len() as f32;
+                entry.named += f32::from(u8::from(in_name));
             }
         }
-        let mut found: Vec<(u32, f32)> = scores
+        let mut ranked: Vec<(u32, f32)> = matches
             .into_iter()
-            .filter(|(row, _)| kind.is_none_or(|kind| self.rows[*row as usize].kind == kind))
-            .map(|(row, score)| {
-                // What can be used as it is comes before the data type behind it.
-                let usable = if self.rows[row as usize].kind == "type" {
-                    0.8
-                } else {
-                    1.0
-                };
-                (row, score * usable * self.brevity[row as usize])
+            .map(|(row, found)| {
+                let place = row as usize;
+                let named = (found.named / self.name_lengths[place]).min(1.0);
+                let fit = (0.3 + 0.7 * found.wanted) * (0.4 + 0.6 * named);
+                (row, found.score * fit * usefulness(&self.rows[place]))
             })
+            .filter(|(row, _)| kind.is_none_or(|kind| self.rows[*row as usize].kind == kind))
             .collect();
-        found.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        found
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        ranked
             .iter()
             .take(limit)
             .map(|(row, _)| &self.rows[*row as usize])
+            .collect()
+    }
+
+    /// The word itself, words that Blender uses for the same thing, and, for a word that Blender
+    /// does not use at all, words that begin like it.
+    fn variants<'a>(&'a self, word: &'a str) -> Vec<(&'a str, f32)> {
+        let mut variants = vec![(word, 1.0)];
+        if let Some((_, others)) = SYNONYMS.iter().find(|(name, _)| *name == word) {
+            variants.extend(others.iter().map(|other| (*other, 0.7)));
+        }
+        if !self.words.contains_key(word) && word.len() >= 4 {
+            let stem: String = word
+                .chars()
+                .take(word.chars().count().clamp(4, 6))
+                .collect();
+            let similar = self.words.keys().filter(|other| other.starts_with(&stem));
+            variants.extend(similar.map(|other| (other.as_str(), 0.6)));
+        }
+        variants
+    }
+
+    /// Property names of a data type that a query mentions.
+    pub fn properties<'a>(row: &'a Row, query: &str) -> Vec<&'a str> {
+        if row.kind != "type" {
+            return Vec::new();
+        }
+        let asked: Vec<String> = split(query).collect();
+        row.words
+            .split(' ')
+            .filter(|property| split(property).any(|word| asked.contains(&word)))
+            .take(8)
             .collect()
     }
 }

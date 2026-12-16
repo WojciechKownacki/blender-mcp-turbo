@@ -3,7 +3,7 @@
 use crate::catalog::{Catalog, Row};
 use crate::link::{self, Link, Outcome, Request, lock};
 use crate::mcp::Call;
-use crate::{picture, session, setup, steps};
+use crate::{check, compare, picture, session, setup, steps};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -128,6 +128,79 @@ fn answer_picture(call: Call, outcome: Outcome) {
     });
 }
 
+fn answer_comparison(call: Call, outcome: Outcome) {
+    let (data, body) = match outcome {
+        Ok(answer) => answer,
+        Err(problem) => return call.answer(Reply::Problem(problem)),
+    };
+    thread::spawn(move || {
+        call.answer(match compare::compare(&data, &body) {
+            Ok((jpeg, info)) => Reply::Picture {
+                jpeg: picture::base64(&jpeg),
+                info,
+            },
+            Err(problem) => Reply::Problem(problem),
+        });
+    });
+}
+
+/// The overview of the scene. Meshes to be checked arrive as arrays and leave as a report.
+fn answer_scene(call: Call, outcome: Outcome) {
+    match outcome {
+        Ok((data, body)) if !body.is_empty() => {
+            thread::spawn(move || {
+                call.answer(match check_meshes(&data, &body) {
+                    Ok(data) => Reply::Data(data),
+                    Err(problem) => Reply::Problem(problem),
+                });
+            });
+        }
+        outcome => answer_data(call, outcome),
+    }
+}
+
+fn check_meshes(data: &str, body: &[u8]) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Place {
+        at: usize,
+        vertices: usize,
+        corners: usize,
+        faces: usize,
+        loose_edges: usize,
+    }
+    let mut scene: Value = serde_json::from_str(data).map_err(|error| error.to_string())?;
+    for object in scene["objects"].as_array_mut().into_iter().flatten() {
+        let Ok(place) = serde_json::from_value::<Place>(object["mesh"].clone()) else {
+            continue;
+        };
+        let words = place.vertices * 3 + place.corners + place.faces;
+        let bytes = body.get(place.at..place.at + words * 4);
+        let words: Vec<u32> = bytes
+            .ok_or("Blender sent too little")?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_le_bytes(*word))
+            .collect();
+        let (points, rest) = words.split_at(place.vertices * 3);
+        let (corners, starts) = rest.split_at(place.corners);
+        let vertices: Vec<[f32; 3]> = points
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|point| point.map(f32::from_bits))
+            .collect();
+        object["mesh"] = check::Arrays {
+            vertices: &vertices,
+            corners,
+            starts,
+            loose_edges: place.loose_edges,
+        }
+        .report()?;
+    }
+    Ok(scene.to_string())
+}
+
 pub fn dispatch(call: Call, tool: &'static str, arguments: &str) {
     // Mistakes in the geometry show up whether or not Blender runs.
     let payload = match tool {
@@ -152,8 +225,10 @@ pub fn dispatch(call: Call, tool: &'static str, arguments: &str) {
     };
     match tool {
         "search" => search(call, &link, &payload.0),
+        "compare" => forward(call, &link, tool, payload, answer_comparison),
         "view" | "render" => forward(call, &link, tool, payload, answer_picture),
         "inspect" => forward(call, &link, "read", payload, answer_data),
+        "scene" => forward(call, &link, tool, payload, answer_scene),
         _ => forward(call, &link, tool, payload, answer_data),
     }
 }
@@ -220,7 +295,12 @@ fn search_in(call: Call, link: &Arc<Link>, catalog: &Catalog, search: &Search) {
     };
     let brief = |row: &&Row| {
         let about: String = row.about.chars().take(120).collect();
-        json!({ "kind": row.kind, "id": row.id, "name": row.name, "about": about })
+        let mut entry = json!({ "kind": row.kind, "id": row.id, "name": row.name, "about": about });
+        let properties = Catalog::properties(row, &search.query);
+        if !properties.is_empty() {
+            entry["properties"] = properties.into();
+        }
+        entry
     };
     let matches: Vec<Value> = found.iter().map(brief).collect();
     let params = json!({ "kind": first.kind, "id": first.id }).to_string();

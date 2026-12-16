@@ -8,7 +8,6 @@ import math
 import re
 
 import bmesh
-import bpy
 from mathutils import Matrix, Vector
 
 from .jobs import ToolError
@@ -354,36 +353,3 @@ def weights(run, target, groups):
 
 def operator_names():
     return [name for name in dir(bmesh.ops) if not name.startswith("_")]
-
-
-def mesh_report(obj):
-    """What is wrong or unusual in a mesh, as a modeller would check it."""
-    graph = bpy.context.evaluated_depsgraph_get()
-    evaluated = obj.evaluated_get(graph)
-    bm = bmesh.new()
-    try:
-        bm.from_mesh(obj.data)
-        sides = [len(face.verts) for face in bm.faces]
-        volume = bm.calc_volume(signed=True) if bm.faces else 0.0
-        open_edges = sum(edge.is_boundary for edge in bm.edges)
-        crossing = sum(len(edge.link_faces) > 2 for edge in bm.edges)
-        report = {
-            "vertices": len(bm.verts),
-            "faces": len(sides),
-            "triangles": sides.count(3),
-            "quads": sides.count(4),
-            "ngons": sum(count > 4 for count in sides),
-            "open_edges": open_edges,
-            "edges_with_3_or_more_faces": crossing,
-            "loose_vertices": sum(not vertex.link_edges for vertex in bm.verts),
-            "loose_edges": sum(edge.is_wire for edge in bm.edges),
-            "flipped_neighbours": sum(len(edge.link_faces) == 2 and not edge.is_contiguous for edge in bm.edges),
-            "empty_faces": sum(face.calc_area() < 1e-12 for face in bm.faces),
-            "double_vertices": len(bmesh.ops.find_doubles(bm, verts=bm.verts[:], dist=1e-5)["targetmap"]),
-            "inside_out": not open_edges and not crossing and volume < 0,
-        }
-    finally:
-        bm.free()
-    if evaluated.type == "MESH" and obj.modifiers:
-        report["faces_with_modifiers"] = len(evaluated.data.polygons)
-    return {key: value for key, value in report.items() if value or key in ("vertices", "faces")}

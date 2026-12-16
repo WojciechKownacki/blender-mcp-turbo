@@ -152,6 +152,23 @@
     "expect": {"data.objects[\"Meadow\"].modifiers[0].type": "NODES"}
   },
   {
+    "area": "Melted bodies and scattered copies",
+    "steps": [
+      {"op": "blend", "name": "Creature", "mirror": true, "smoothness": 0.2, "detail": 48, "parts": [
+        {"shape": "sphere", "radius": [0.5, 0.7, 0.45], "at": [0, 0, 1]},
+        {"shape": "capsule", "at": [0.3, 0.3, 0.9], "to": [0.4, 0.3, 0.1], "radius": 0.15, "radius_end": 0.1},
+        {"shape": "sphere", "radius": 0.1, "at": [0.2, -0.7, 1.1], "cut": true, "smoothness": 0.02}
+      ]},
+      {"op": "terrain", "name": "Field", "size": [10, 10], "cuts": 40, "height": "fbm(x/3,y/3,4)"},
+      {"op": "cylinder", "name": "Blade", "radius": 0.01, "radius_top": 0, "height": 0.3, "segments": 4},
+      {"op": "scatter", "on": "Field", "instance": "Blade", "count": 5000, "scale": [0.5, 1.5], "upright": true, "slope": 40, "name": "Grass"},
+      {"op": "box", "name": "StoneA", "size": 0.1, "collection": "Stones"},
+      {"op": "sphere", "name": "StoneB", "radius": 0.07, "collection": "Stones"},
+      {"op": "scatter", "on": "Field", "instance": "Stones", "distance": 0.8, "density": 2, "name": "Rocks"}
+    ],
+    "expect": {"data.objects[\"Field\"].modifiers": ["Grass", "Rocks"], "data.objects[\"Creature\"].type": "MESH"}
+  },
+  {
     "area": "Compositor",
     "steps": [
       {"op": "nodes", "tree": "compositor", "nodes": {

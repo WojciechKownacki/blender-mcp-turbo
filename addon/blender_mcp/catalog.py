@@ -17,6 +17,17 @@ def _members(prop):
     return [item.identifier for item in prop.enum_items]
 
 
+def _operator_words(rna):
+    """Names of an operator's parameters and choices: sculpt.mesh_filter, for one, smooths as well."""
+    words = []
+    for prop in rna.properties:
+        if prop.identifier != "rna_type" and not prop.is_hidden:
+            words.append(prop.identifier)
+            if prop.type == "ENUM":
+                words += _members(prop)[:MAX_CHOICES]
+    return " ".join(words)
+
+
 def index(_job):
     """Rows of (kind, identifier, label, description, extra words)."""
     rows = []
@@ -24,7 +35,7 @@ def index(_job):
         module = getattr(bpy.ops, category)
         for name in dir(module):
             rna = getattr(module, name).get_rna_type()
-            rows.append(("operator", f"{category}.{name}", rna.name, rna.description, ""))
+            rows.append(("operator", f"{category}.{name}", rna.name, rna.description, _operator_words(rna)))
         yield
     for number, name in enumerate(dir(bpy.types)):
         rna = getattr(getattr(bpy.types, name), "bl_rna", None)

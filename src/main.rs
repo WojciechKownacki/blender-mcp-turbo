@@ -3,9 +3,12 @@
 //! Started without arguments it is an MCP server on stdin and stdout, which is how the clients
 //! run it. The other commands are for people: they set everything up and show what runs.
 
+mod blend;
 mod calls;
 mod catalog;
+mod check;
 mod clients;
+mod compare;
 mod expr;
 mod jpeg;
 mod link;

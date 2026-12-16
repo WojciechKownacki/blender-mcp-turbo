@@ -126,14 +126,9 @@ def member_names(owner):
     return [prop.identifier for prop in rna.properties if prop.identifier != "rna_type"] if rna else []
 
 
-# The clipboard may hold anything, a password for example.
-HIDDEN = {(bpy.types.WindowManager, "clipboard")}
-
-
 def is_hidden(owner, name):
-    """Passwords, access tokens and the clipboard are not for the model."""
-    prop = owner.bl_rna.properties.get(name)
-    return (type(owner), name) in HIDDEN or getattr(prop, "subtype", None) == "PASSWORD"
+    """Passwords and access tokens are not for the model."""
+    return getattr(owner.bl_rna.properties.get(name), "subtype", None) == "PASSWORD"
 
 
 def child(owner, is_attribute, key):
@@ -285,18 +280,32 @@ def assign_path(path, value, refs=None):
         raise ToolError("an item of a collection cannot be replaced; set its properties instead")
 
 
-def assign_all(owner, values, refs=None):
-    """Set several properties. Dots reach into what the owner points at, such as data.energy."""
-    for key, value in values.items():
-        steps = parse(key, relative=True)
-        target = owner
-        for is_attribute, name in steps[:-1]:
-            target = child(target, is_attribute, name)
-        is_attribute, name = steps[-1]
-        if is_attribute:
-            assign(target, name, value)
-        else:
-            target[name] = value
+def assign_below(owner, key, value):
+    """Set one property. Dots reach into what the owner points at, such as data.energy."""
+    steps = parse(key, relative=True)
+    for is_attribute, name in steps[:-1]:
+        owner = child(owner, is_attribute, name)
+    is_attribute, name = steps[-1]
+    if is_attribute:
+        assign(owner, name, value)
+    else:
+        owner[name] = value
+
+
+def assign_all(owner, values):
+    """Set several properties in any order, also where one decides whether another exists."""
+    waiting = list(values.items())
+    while waiting:
+        failed, problem = [], None
+        for key, value in waiting:
+            try:
+                assign_below(owner, key, value)
+            except ToolError as exc:
+                failed.append((key, value))
+                problem = problem or exc
+        if len(failed) == len(waiting):
+            raise problem
+        waiting = failed
 
 
 # --- calling ----------------------------------------------------------------------
@@ -365,11 +374,16 @@ def plain(value, limit=100, depth=0):
     return str(value)
 
 
+# Bookkeeping that every data-block carries; it would drown what matters.
+BOOKKEEPING = set(bpy.types.ID.bl_rna.properties.keys()) - {"name", "library", "asset_data"}
+
+
 def describe(struct, limit=100, depth=0):
     """Every property of a struct with its value."""
     out = {}
+    skipped = BOOKKEEPING if isinstance(struct, bpy.types.ID) else ()
     for name in member_names(struct):
-        if is_hidden(struct, name):
+        if name in skipped or is_hidden(struct, name):
             continue
         try:
             out[name] = plain(getattr(struct, name), min(limit, 20), depth)

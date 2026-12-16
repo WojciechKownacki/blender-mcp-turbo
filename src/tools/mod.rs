@@ -114,13 +114,39 @@ hides everything but the target.",
         output: None,
     },
     Tool {
+        name: "compare",
+        title: "Compare with a picture",
+        description: "Compare the outline of the model with a reference picture on disk, at the same \
+height: returns a picture (content[0]) with the reference, the model's outline drawn over it in red, \
+and both laid over each other (white shared, red only the model, blue only the reference), and \
+numbers: overlap (1 is perfect), width to height of both, and their width in bands from top to \
+bottom. Works best with a plain background and a straight view. Use it when the user gives a picture \
+to model from, and correct the bands that differ most.",
+        effect: Effect::Reads,
+        input: || {
+            let angle =
+                json!({ "anyOf": [{ "type": "string" }, list(json!({ "type": "number" }))] });
+            object(
+                json!({
+                    "reference": text("Path of the picture"),
+                    "angle": angle,
+                    "target": { "anyOf": [{ "type": "string" }, list(json!({ "type": "string" }))] },
+                    "frame": { "type": "integer" },
+                }),
+                &["reference"],
+            )
+        },
+        output: None,
+    },
+    Tool {
         name: "scene",
         title: "List the scene",
         description: "List what is in the open Blender scene: settings, selection, and a page of \
 objects with type, parent, world bounds (min, max), face count, modifiers and materials. Filter by \
-name pattern, type (MESH, LIGHT, ...) or collection. check:true also examines each mesh for open \
-edges, n-gons, flipped or empty faces, doubles and loose parts. Call it first when the scene is \
-not empty.",
+name pattern, type (MESH, LIGHT, ...) or collection. check examines each mesh for holes, flipped, \
+overlapping or empty faces, doubles, slivers, loose parts and broken symmetry, says where they are \
+and gives a ready repair step; 'mesh' looks at the mesh itself, 'final' at the result of its \
+modifiers. Call it first when the scene is not empty, and with check before an export.",
         effect: Effect::Reads,
         input: || {
             object(
@@ -128,7 +154,7 @@ not empty.",
                     "name": text("Pattern such as Leg*"),
                     "type": { "type": "string" },
                     "collection": { "type": "string" },
-                    "check": { "type": "boolean" },
+                    "check": choice(&["mesh", "final"]),
                     "offset": { "type": "integer" },
                     "limit": { "type": "integer", "description": "Default 50" },
                 }),

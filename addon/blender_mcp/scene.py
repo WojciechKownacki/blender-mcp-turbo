@@ -3,9 +3,9 @@
 import fnmatch
 
 import bpy
+import numpy as np
 
 from .jobs import ToolError
-from .meshops import mesh_report
 from .steps import bounds
 from .values import describe, get, label, nearest, number, plain
 
@@ -33,6 +33,26 @@ def _object_entry(obj, graph):
     return entry
 
 
+def _arrays(mesh, body):
+    """Append the arrays of a mesh to the body; the server examines them (check.rs)."""
+    counts = len(mesh.vertices), len(mesh.loops), len(mesh.polygons)
+    entry = {"at": sum(map(len, body)), "vertices": counts[0], "corners": counts[1], "faces": counts[2]}
+    vertices = np.empty(counts[0] * 3, np.float32)
+    mesh.attributes["position"].data.foreach_get("vector", vertices)
+    corners, starts = np.empty(counts[1], np.intc), np.empty(counts[2], np.uintc)
+    if counts[2]:
+        mesh.attributes[".corner_vert"].data.foreach_get("value", corners)
+        mesh.polygons.foreach_get("loop_start", starts)
+    used = np.zeros(len(mesh.edges), bool)
+    if len(used) and counts[1]:
+        edges = np.empty(counts[1], np.intc)
+        mesh.attributes[".corner_edge"].data.foreach_get("value", edges)
+        used[edges] = True
+    entry["loose_edges"] = int(len(used) - used.sum())
+    body += [vertices.tobytes(), corners.tobytes(), starts.tobytes()]
+    return entry
+
+
 def scene(job):
     """Overview of the scene and a page of its objects."""
     params, current = job.params, bpy.context.scene
@@ -54,11 +74,14 @@ def scene(job):
     bpy.context.view_layer.update()
     graph = bpy.context.evaluated_depsgraph_get()
     page = found[offset : offset + limit]
-    entries = []
+    check = params.get("check")
+    if check not in (None, "mesh", "final"):
+        raise ToolError("check is 'mesh' or, with modifiers applied, 'final'")
+    entries, body = [], []
     for obj in page:
         entry = _object_entry(obj, graph)
-        if params.get("check") and obj.type == "MESH":
-            entry["mesh"] = mesh_report(obj)
+        if check and obj.type == "MESH":
+            entry["mesh"] = _arrays(obj.evaluated_get(graph).data if check == "final" else obj.data, body)
             yield
         entries.append(entry)
     active = bpy.context.view_layer.objects.active
@@ -80,7 +103,7 @@ def scene(job):
     }
     if offset + limit < len(found):
         result["next_offset"] = offset + limit
-    return result
+    return result, b"".join(body)
 
 
 def read(job):

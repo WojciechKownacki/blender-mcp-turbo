@@ -5,6 +5,7 @@ card, so no file is written and the user's own view does not move.
 """
 
 import contextlib
+import glob
 import math
 import os
 import tempfile
@@ -43,14 +44,14 @@ SHADINGS = ("solid", "material", "rendered")
 
 @contextlib.contextmanager
 def changed(owner, **values):
-    """Set properties for a moment."""
+    """Set properties for a moment. Both ways in the order given: some limit what the next may be."""
     before = {key: getattr(owner, key) for key in values}
     try:
         for key, value in values.items():
             setattr(owner, key, value)
         yield
     finally:
-        for key, value in reversed(before.items()):
+        for key, value in before.items():
             setattr(owner, key, value)
 
 
@@ -130,116 +131,169 @@ def _draw(space, region, view, projection, width, height):
         screen.free()
 
 
-def _size(value, count):
+def _size(value, angles):
+    if value is None and angles == ["camera"]:  # the same cut as the render
+        render = bpy.context.scene.render
+        return 640, max(64, min(MAX_SIDE, round(640 * render.resolution_y / render.resolution_x)))
     if value is None:
-        return (640, 480) if count == 1 else (448, 336)
+        return (640, 480) if len(angles) == 1 else (448, 336)
     width, height = value if isinstance(value, list) and len(value) == 2 else (value, value)
     if not all(isinstance(side, int) and 64 <= side <= MAX_SIDE for side in (width, height)):
         raise ToolError(f"size is [width, height] of one view, each 64 to {MAX_SIDE}")
     return width, height
 
 
-def view(job):
-    """Draw the scene from one or more angles into one picture."""
-    known = {"angles", "target", "size", "shading", "wire", "normals", "isolate", "frame"}
-    unknown = next((key for key in job.params if key not in known), None)
+def _take_keys(params, known, what):
+    unknown = next((key for key in params if key not in known), None)
     if unknown:
-        raise ToolError(f"unknown key {unknown!r}{nearest(unknown, known)}; view takes {', '.join(sorted(known))}")
-    angles = job.params.get("angles") or ["persp"]
-    angles = angles if isinstance(angles, list) and not isinstance(angles[0], (int, float)) else [angles]
-    if len(angles) > MAX_ANGLES:
-        raise ToolError(f"at most {MAX_ANGLES} angles fit into one picture")
-    shading = job.params.get("shading", "solid")
-    if shading not in SHADINGS:
-        raise ToolError(f"shading must be {', '.join(SHADINGS)}")
-    width, height = _size(job.params.get("size"), len(angles))
-    if bpy.app.background:
-        gpu.init()
+        raise ToolError(f"unknown key {unknown!r}{nearest(unknown, known)}; {what} takes {', '.join(sorted(known))}")
 
+
+def _eye(angle, space, low, high, width, height):
+    scene = bpy.context.scene
+    if angle == "camera":
+        if scene.camera is None:
+            raise ToolError("the scene has no camera")
+        graph = bpy.context.evaluated_depsgraph_get()
+        camera = scene.camera.evaluated_get(graph)
+        return camera.matrix_world.inverted(), camera.calc_matrix_camera(graph, x=width, y=height)
+    if angle == "user":
+        return space.region_3d.view_matrix, space.region_3d.window_matrix
+    return matrices(angle, low, high, width / height)
+
+
+def _shoot(angles, objects, size, look, overlay=None, engine=None, isolate=False):
+    """One picture per angle with these settings. The settings of the viewport are put back."""
     scene, layer = bpy.context.scene, bpy.context.view_layer
-    if job.params.get("frame") is not None:
-        scene.frame_set(job.params["frame"])
-    layer.update()
-    if job.params.get("target"):
-        shown = targets(job.params["target"])
-    else:
-        shown = [obj for obj in layer.objects if obj.visible_get()]
-    low, high = scene_bounds(shown)
-    hidden = []
-    if job.params.get("isolate"):
-        keep = {obj.name for obj in shown}
-        hidden = [obj for obj in layer.objects if obj.visible_get() and obj.name not in keep and obj.type != "LIGHT"]
+    low, high = scene_bounds(objects)
+    keep = {obj.name for obj in objects}
+    others = [obj for obj in layer.objects if isolate and obj.visible_get() and obj.name not in keep]
+    hidden = [obj for obj in others if obj.type != "LIGHT"]
 
     def draw():
         space, region = bpy.context.space_data, bpy.context.region
-        pictures = []
-        for angle in angles:
-            if angle == "camera":
-                if scene.camera is None:
-                    raise ToolError("the scene has no camera")
-                camera = scene.camera.evaluated_get(bpy.context.evaluated_depsgraph_get())
-                eye = camera.matrix_world.inverted()
-                graph = bpy.context.evaluated_depsgraph_get()
-                projection = camera.calc_matrix_camera(graph, x=width, y=height)
-            elif angle == "user":
-                eye, projection = space.region_3d.view_matrix, space.region_3d.window_matrix
-            else:
-                eye, projection = matrices(angle, low, high, width / height)
-            pictures.append(_draw(space, region, eye, projection, width, height))
-        return pictures
+        look["show_xray"] = False
+        with (
+            changed(space.shading, **look),
+            changed(space.overlay, **(overlay or {"show_overlays": False})),
+            changed(scene.render, **({"engine": engine} if engine else {})),
+        ):
+            return [_draw(space, region, *_eye(angle, space, low, high, *size), *size) for angle in angles]
 
-    wire, normals = bool(job.params.get("wire")), bool(job.params.get("normals"))
-
-    def draw_with_settings():
-        space = bpy.context.space_data
-        look = {"type": shading.upper(), "show_xray": False}
-        if shading == "solid":
-            look |= {"light": "STUDIO", "color_type": "MATERIAL", "show_cavity": True, "show_shadows": False}
-            look |= {"background_type": "VIEWPORT", "background_color": (0.22, 0.22, 0.24)}
-        elif shading == "rendered":
-            look |= {"use_scene_lights_render": True, "use_scene_world_render": True}
-        overlay = {"show_overlays": wire or normals, "show_wireframes": wire, "show_face_orientation": normals}
-        if wire or normals:
-            overlay |= dict.fromkeys(
-                (
-                    "show_floor",
-                    "show_ortho_grid",
-                    "show_axis_x",
-                    "show_axis_y",
-                    "show_axis_z",
-                    "show_cursor",
-                    "show_text",
-                )
-                + (
-                    "show_extras",
-                    "show_relationship_lines",
-                    "show_object_origins",
-                    "show_outline_selected",
-                    "show_bones",
-                ),
-                False,
-            )
-            overlay |= {"wireframe_threshold": 1.0, "wireframe_opacity": 0.6}
-        # Cycles would show its first noisy sample; EEVEE draws a finished picture at once.
-        engine = {"engine": "BLENDER_EEVEE"} if shading == "rendered" and scene.render.engine != "BLENDER_EEVEE" else {}
-        with changed(space.shading, **look), changed(space.overlay, **overlay), changed(scene.render, **engine):
-            return draw()
-
+    if bpy.app.background:
+        gpu.init()
     try:
         for obj in hidden:
             obj.hide_set(True)
-        pictures = run_in_editor("VIEW_3D", draw_with_settings)
+        if hidden:
+            layer.update()
+        return run_in_editor("VIEW_3D", draw), low, high
     finally:
         for obj in hidden:
             obj.hide_set(False)
+
+
+def _chosen(params):
+    """The objects to show, after going to the frame that was asked for."""
+    if params.get("frame") is not None:
+        bpy.context.scene.frame_set(params["frame"])
+    bpy.context.view_layer.update()
+    if params.get("target"):
+        return targets(params["target"])
+    return [obj for obj in bpy.context.view_layer.objects if obj.visible_get()]
+
+
+SOLID = {
+    "light": "STUDIO",
+    "color_type": "MATERIAL",
+    "show_cavity": True,
+    "show_shadows": False,
+    "background_type": "VIEWPORT",
+    "background_color": (0.22, 0.22, 0.24),
+}
+# Everything that the overlay shows besides the mesh itself.
+CLUTTER = (
+    "show_floor",
+    "show_ortho_grid",
+    "show_axis_x",
+    "show_axis_y",
+    "show_axis_z",
+    "show_cursor",
+    "show_text",
+    "show_extras",
+    "show_relationship_lines",
+    "show_object_origins",
+    "show_outline_selected",
+    "show_bones",
+)
+
+
+def view(job):
+    """Draw the scene from one or more angles into one picture."""
+    params = job.params
+    _take_keys(params, {"angles", "target", "size", "shading", "wire", "normals", "isolate", "frame"}, "view")
+    angles = params.get("angles") or ["persp"]
+    angles = angles if isinstance(angles, list) and not isinstance(angles[0], (int, float)) else [angles]
+    if len(angles) > MAX_ANGLES:
+        raise ToolError(f"at most {MAX_ANGLES} angles fit into one picture")
+    shading = params.get("shading", "solid")
+    if shading not in SHADINGS:
+        raise ToolError(f"shading must be {', '.join(SHADINGS)}")
+    width, height = _size(params.get("size"), angles)
+
+    look = {"type": shading.upper()}
+    if shading == "solid":
+        look |= SOLID
+    elif shading == "rendered":
+        look |= {"use_scene_lights_render": True, "use_scene_world_render": True}
+    wire, normals = bool(params.get("wire")), bool(params.get("normals"))
+    overlay = None
+    if wire or normals:
+        overlay = {"show_overlays": True, "show_wireframes": wire, "show_face_orientation": normals}
+        overlay |= {**dict.fromkeys(CLUTTER, False), "wireframe_threshold": 1.0, "wireframe_opacity": 0.6}
+    # Cycles would show its first noisy sample; EEVEE draws a finished picture at once.
+    engine = "BLENDER_EEVEE" if shading == "rendered" else None
+
+    pictures, low, high = _shoot(
+        angles, _chosen(params), (width, height), look, overlay, engine, bool(params.get("isolate"))
+    )
     labels = [angle if isinstance(angle, str) else f"{angle[0]:g} {angle[1]:g}" for angle in angles]
-    info = {
-        "angles": labels,
-        "min": [number(part) for part in low],
-        "max": [number(part) for part in high],
-    }
+    info = {"angles": labels, "min": [number(part) for part in low], "max": [number(part) for part in high]}
     tile = {"width": width, "height": height, "labels": labels if len(labels) > 1 else [], "bottom_up": True}
     return {"info": info, "picture": tile}, b"".join(memoryview(picture).cast("B") for picture in pictures)
+
+
+# White on black, to be read by the server and not by a person.
+MASK = {
+    "type": "SOLID",
+    "light": "FLAT",
+    "color_type": "SINGLE",
+    "single_color": (1, 1, 1),
+    "show_cavity": False,
+    "show_shadows": False,
+    "show_object_outline": False,
+    "background_type": "VIEWPORT",
+    "background_color": (0, 0, 0),
+}
+COMPARE_SIDE = 512
+
+
+def compare(job):
+    """The outline of the model and the reference picture, for the server to compare."""
+    params = job.params
+    _take_keys(params, {"reference", "angle", "target", "frame"}, "compare")
+    path = params.get("reference")
+    if not isinstance(path, str) or not os.path.isfile(path := os.path.abspath(bpy.path.abspath(path))):
+        raise ToolError(f"reference: no file at {path}")
+    size = (COMPARE_SIDE, COMPARE_SIDE)
+    angle = params.get("angle", "front")
+    pictures, _, _ = _shoot([angle], _chosen(params), size, dict(MASK), isolate=bool(params.get("target")))
+    reference = (np.clip(_shrunk(path, COMPARE_SIDE), 0, 1) * 255 + 0.5).astype(np.uint8)
+    result = {
+        "outline": {"width": size[0], "height": size[1]},
+        "reference": {"width": reference.shape[1], "height": reference.shape[0]},
+    }
+    return result, bytes(memoryview(pictures[0]).cast("B")) + reference.tobytes()
 
 
 # --- rendering --------------------------------------------------------------------
@@ -271,26 +325,40 @@ def free_path(wanted):
     return path
 
 
-def _preview(path):
-    """The finished file as small RGBA bytes, for the model to look at."""
+def _shrunk(path, side):
+    """A picture file as an array of RGBA rows from the bottom up, at most this many pixels wide."""
     image = bpy.data.images.load(path)
     try:
         width, height = image.size
+        if not width or not height:
+            raise ToolError(f"{path} is not a picture that Blender can read")
         pixels = np.empty(width * height * 4, np.float32)
         image.pixels.foreach_get(pixels)
         linear = image.is_float
     finally:
         bpy.data.images.remove(image)
     pixels = pixels.reshape(height, width, 4)
-    step = max(1, math.ceil(max(width, height) / PREVIEW_SIDE))
-    height, width = height // step * step, width // step * step
-    pixels = pixels[:height, :width].reshape(height // step, step, width // step, step, 4).mean(axis=(1, 3))
+    step = max(1, math.ceil(max(width, height) / side))
+    height, width = max(1, height // step), max(1, width // step)
+    pixels = pixels[: height * step, : width * step].reshape(height, step, width, step, 4).mean(axis=(1, 3))
     if linear:
         pixels[..., :3] = np.clip(pixels[..., :3], 0, None) ** (1 / 2.2)
+    return pixels
+
+
+def _preview(path):
+    """The finished file as small RGBA bytes, for the model to look at."""
+    pixels = _shrunk(path, PREVIEW_SIDE)
     pixels[..., :3] += (1 - np.clip(pixels[..., 3:], 0, 1)) * 0.2  # transparent parts on dark grey
     pixels = (np.clip(pixels, 0, 1) * 255 + 0.5).astype(np.uint8)
     tile = {"width": pixels.shape[1], "height": pixels.shape[0], "labels": [], "bottom_up": True}
     return tile, pixels.tobytes()
+
+
+def numbered(path):
+    """Files that belong to the picture sequence of this name."""
+    stem, extension = os.path.splitext(path)
+    return sorted(glob.glob(f"{glob.escape(stem)}[0-9][0-9][0-9][0-9]{glob.escape(extension)}"))
 
 
 class _Progress:
@@ -326,7 +394,8 @@ def _settings(scene, params, path, frames):
     """Pairs of (owner, values) that differ from the scene for this render only."""
     render, image = scene.render, scene.render.image_settings
     extension = os.path.splitext(path)[1].lower()
-    changes = {"filepath": path, "use_file_extension": True}
+    numbers = frames and extension != ".mp4"
+    changes = {"filepath": os.path.splitext(path)[0] if numbers else path, "use_file_extension": True}
     kind = {}
     if frames and extension == ".mp4":
         kind = {"media_type": "VIDEO", "file_format": "FFMPEG"}
@@ -368,17 +437,20 @@ def _settings(scene, params, path, frames):
 def render(job):
     """Render to a file while the window stays usable. Settings last for this render only."""
     params, scene = job.params, bpy.context.scene
-    known = {"path", "engine", "samples", "resolution", "camera", "frame", "frames", "transparent"}
-    unknown = next((key for key in params if key not in known), None)
-    if unknown:
-        raise ToolError(f"unknown key {unknown!r}{nearest(unknown, known)}; render takes {', '.join(sorted(known))}")
+    _take_keys(
+        params,
+        {"path", "engine", "samples", "resolution", "camera", "frame", "frames", "transparent"},
+        "render",
+    )
     if scene.camera is None and not params.get("camera"):
         raise ToolError("the scene has no camera; add one with a 'camera' step")
     frames = params.get("frames")
     path = params.get("path")
     path = os.path.abspath(bpy.path.abspath(path)) if path else free_path(".mp4" if frames else ".png")
-    if os.path.exists(path):
-        raise ToolError(f"{path} exists; choose another name")
+    pictures = frames and not path.lower().endswith(".mp4")  # numbered: name0001.png, name0002.png
+    if written := numbered(path) if pictures else [path] if os.path.exists(path) else []:
+        raise ToolError(f"{written[0]} exists; choose another name")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     if params.get("frame") is not None:
         scene.frame_set(params["frame"])
 
@@ -423,13 +495,11 @@ def render(job):
         finish()
         raise
     finish()
-    if not os.path.exists(path):
-        folder, name = os.path.split(path)
-        stem = os.path.splitext(name)[0]
-        files = sorted(item for item in os.listdir(folder) if item.startswith(stem))
-        if not files:
-            raise ToolError(f"Blender reported success but wrote nothing to {path}")
-        return {"path": os.path.join(folder, files[0]), "files": len(files)}
+    written = numbered(path) if pictures else [path] if os.path.exists(path) else []
+    if not written:
+        raise ToolError(f"Blender reported success but wrote nothing to {path}")
+    if pictures:
+        return {"path": written[0], "files": len(written)}
     if path.endswith(".mp4"):
         return {"path": path, "frames": progress.frames}
     tile, picture = _preview(path)

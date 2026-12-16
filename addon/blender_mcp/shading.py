@@ -344,6 +344,104 @@ def nodes(run, tree, nodes=None, links=(), clear=False, remove=(), interface=(),
     return {"tree": found.name, "nodes": [node.name for node in made.values()]}
 
 
+def scatter(
+    run,
+    on,
+    instance,
+    count=None,
+    density=10.0,
+    distance=None,
+    scale=(1.0, 1.0),
+    spin=True,
+    upright=False,
+    slope=None,
+    seed=0,
+    name="Scatter",
+):
+    """Instances of an object or a collection all over a surface, as a geometry nodes modifier.
+
+    `distance` keeps them apart, `slope` leaves out faces steeper than this many degrees.
+    """
+    surface = targets(on)[0]
+    if count is not None:
+        mesh = surface.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
+        area = sum(polygon.area for polygon in mesh.polygons) if mesh else 0
+        surface.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh_clear()
+        if not area:
+            raise ToolError(f"{surface.name!r} has no faces to put anything on")
+        density = count / area
+    if instance in bpy.data.collections and instance not in bpy.data.objects:
+        source = {"type": "CollectionInfo", "inputs": {"Collection": instance, "Separate Children": True}}
+        source["inputs"]["Reset Children"] = True
+        output = "Instances"
+    else:
+        source = {"type": "ObjectInfo", "inputs": {"Object": targets(instance)[0].name, "As Instance": True}}
+        output = "Geometry"
+    points = {"type": "DistributePointsOnFaces", "inputs": {"Seed": seed}}
+    if distance is None:
+        points["inputs"]["Density"] = density
+    else:
+        points["distribute_method"] = "POISSON"
+        points["inputs"] |= {"Distance Min": distance, "Density Max": density}
+    low, high = scale if isinstance(scale, (list, tuple)) else (scale, scale)
+    turn = {"type": "RandomValue", "data_type": "FLOAT_VECTOR"}
+    turn["inputs"] = {"Min": [0, 0, 0], "Max": [0, 0, math.tau if spin else 0], "Seed": seed + 1}
+    graph = {
+        # The bare mesh, or what was scattered before would be covered as well.
+        "Mesh": {"type": "SeparateComponents"},
+        "Points": points,
+        "Source": source,
+        "Turn": turn,
+        "Size": {"type": "RandomValue", "inputs": {"Min": low, "Max": high, "Seed": seed + 2}},
+        "Place": {"type": "InstanceOnPoints", "inputs": {"Pick Instance": output == "Instances"}},
+        "Join": {"type": "JoinGeometry"},
+    }
+    links = [
+        "Group Input.Geometry -> Mesh.Geometry",
+        "Mesh.Mesh -> Points.Mesh",
+        "Points.Points -> Place.Points",
+        f"Source.{output} -> Place.Instance",
+        "Size.Value -> Place.Scale",
+        "Place.Instances -> Join.Geometry",
+        "Group Input.Geometry -> Join.Geometry",
+        "Join.Geometry -> Group Output.Geometry",
+    ]
+    if upright:
+        links.append("Turn.Value -> Place.Rotation")
+    else:
+        graph["Aligned"] = {"type": "RotateRotation", "rotation_space": "LOCAL"}
+        links += [
+            "Points.Rotation -> Aligned.Rotation",
+            "Turn.Value -> Aligned.Rotate By",
+            "Aligned.Rotation -> Place.Rotation",
+        ]
+    if slope is not None:
+        graph["Normal"] = {"type": "InputNormal"}
+        graph["Up"] = {"type": "VectorMath", "operation": "DOT_PRODUCT", "inputs": {1: [0, 0, 1]}}
+        graph["Flat"] = {
+            "type": "Compare",
+            "operation": "GREATER_EQUAL",
+            "inputs": {"B": math.cos(math.radians(slope))},
+        }
+        links += ["Normal.Normal -> Up.0", "Up.Value -> Flat.A", "Flat.Result -> Points.Selection"]
+    nodes(run, f"geometry:{name}", graph, links, clear=True, target=on)
+    modifier = next(
+        found for found in surface.modifiers if getattr(found, "node_group", None) == find_tree(f"geometry:{name}")
+    )
+    modifier.show_viewport = False
+    before = _instances_on(surface)
+    modifier.show_viewport = True
+    return {"name": surface.name, "modifier": modifier.name, "instances": _instances_on(surface) - before}
+
+
+def _instances_on(obj):
+    bpy.context.view_layer.update()
+    evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    geometry = evaluated.evaluated_geometry()  # owns the points, so it has to stay
+    points = geometry.instances_pointcloud()
+    return len(points.points) if points else 0
+
+
 def use_tree(run, tree, target):
     """Give a geometry node group to objects as a modifier."""
     if tree.bl_idname != "GeometryNodeTree":

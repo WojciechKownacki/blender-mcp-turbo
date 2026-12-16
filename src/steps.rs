@@ -4,6 +4,7 @@
 //! description can become a million vertices without any of them passing through JSON.
 //! All other steps travel to the add-on exactly as they came.
 
+use crate::blend::{self, Body, Part};
 use crate::expr::Formula;
 use crate::mesh::{self, Mesh, Vec3};
 use serde::Deserialize;
@@ -16,7 +17,7 @@ use std::fmt;
 /// Steps that build a mesh from a description. Their names are also the `op` values.
 const SHAPES: &[&str] = &[
     "box", "cylinder", "sphere", "torus", "plane", "lathe", "sweep", "loft", "extrude", "surface",
-    "terrain", "mesh",
+    "terrain", "blend", "mesh",
 ];
 
 /// Keys that any step creating an object accepts; the add-on handles them.
@@ -44,6 +45,9 @@ pub struct Run<'a> {
     label: Option<Cow<'a, str>>,
 }
 
+/// The add-on takes no more than this in one request; see link.py.
+const MAX_BODY: usize = 1 << 30;
+
 /// Parameters and body of the request to the add-on.
 pub fn compile(arguments: &str) -> Result<(String, Vec<u8>), String> {
     let run: Run = serde_json::from_str(arguments).map_err(|error| error.to_string())?;
@@ -57,6 +61,12 @@ pub fn compile(arguments: &str) -> Result<(String, Vec<u8>), String> {
         let compiled = compile_step(step.get(), &mut body)
             .map_err(|problem| format!("step {index}: {problem}. Nothing was run"))?;
         out.push_str(&compiled);
+        if body.len() > MAX_BODY {
+            return Err(format!(
+                "the meshes of steps 0 to {index} take more than 1 GB; split the call, use coarser \
+                 meshes, or make copies of one mesh with a list of locations. Nothing was run"
+            ));
+        }
     }
     out.push(']');
     if let Some(label) = run.label {
@@ -295,6 +305,27 @@ fn build(shape: &str, args: &mut Args) -> Result<Mesh, String> {
             mesh::extrude(&outline.0, height, taper)
         }
         "surface" => surface(args),
+        "blend" => {
+            let parts: Vec<BlendPart> = args.required("parts")?;
+            let smooth = args.get("smoothness", 0.1)?;
+            let mirror = args.get("mirror", false)?;
+            let detail = args.get("detail", 64usize)?;
+            args.finish("parts, smoothness, mirror, detail")?;
+            if !(8..=512).contains(&detail) {
+                return Err(
+                    "detail is the number of cells along the longest side, 8 to 512".into(),
+                );
+            }
+            let parts: Result<Vec<Part>, String> = parts
+                .into_iter()
+                .enumerate()
+                .map(|(index, part)| {
+                    part.build(smooth)
+                        .map_err(|problem| format!("part {index}: {problem}"))
+                })
+                .collect();
+            blend::blend(&parts?, mirror, detail)
+        }
         "terrain" => {
             let [x, y] = args.get("size", Each::Same(10.0))?.all();
             let cuts = args.get("cuts", Each::Same(128))?.all();
@@ -346,6 +377,107 @@ fn build(shape: &str, args: &mut Args) -> Result<Mesh, String> {
             Ok(mesh)
         }
         _ => Err("unknown shape".into()),
+    }
+}
+
+/// One body of a `blend` step.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlendPart<'a> {
+    #[serde(borrow)]
+    shape: Cow<'a, str>,
+    #[serde(default)]
+    at: Vec3,
+    #[serde(default)]
+    rotation: Vec3,
+    radius: Option<Each<3, f64>>,
+    size: Option<Each<3, f64>>,
+    height: Option<f64>,
+    tube: Option<f64>,
+    to: Option<Vec3>,
+    radius_end: Option<f64>,
+    #[serde(default)]
+    round: f64,
+    smoothness: Option<f64>,
+    #[serde(default)]
+    cut: bool,
+}
+
+impl BlendPart<'_> {
+    fn build(self, smooth: f64) -> Result<Part, String> {
+        let radii = self.radius.map_or([0.5; 3], Each::all);
+        for radius in radii {
+            positive("radius", radius)?;
+        }
+        let radius = radii[0];
+        let half = positive("height", self.height.unwrap_or(1.0))? / 2.0;
+        let body = match &*self.shape {
+            "sphere" => Body::Ellipsoid { radii },
+            "box" => {
+                let size = self.size.map_or([1.0; 3], Each::all);
+                for side in size {
+                    positive("size", side)?;
+                }
+                let half = size.map(|side| side / 2.0);
+                let round = self
+                    .round
+                    .clamp(0.0, half.into_iter().fold(f64::MAX, f64::min));
+                Body::Box { half, round }
+            }
+            "cylinder" => Body::Cylinder {
+                radius,
+                half,
+                round: self.round.clamp(0.0, radius.min(half)),
+            },
+            "torus" => Body::Torus {
+                radius,
+                tube: positive("tube", self.tube.unwrap_or(0.15))?,
+            },
+            "capsule" => {
+                let to = mesh::sub(
+                    self.to.ok_or("a capsule goes from \"at\" to \"to\"")?,
+                    self.at,
+                );
+                positive("the length of a capsule", mesh::length(to))?;
+                let end = positive("radius_end", self.radius_end.unwrap_or(radius))?;
+                Body::Capsule { to, radius, end }
+            }
+            other => {
+                return Err(format!(
+                    "no shape {other:?}; use sphere, box, cylinder, torus or capsule"
+                ));
+            }
+        };
+        let [x, y, z] = self.rotation.map(f64::to_radians);
+        let turn = |p: Vec3| {
+            // Around x, then y, then z, like everywhere in Blender.
+            let p = [
+                p[0],
+                p[1] * x.cos() - p[2] * x.sin(),
+                p[1] * x.sin() + p[2] * x.cos(),
+            ];
+            let p = [
+                p[0] * y.cos() + p[2] * y.sin(),
+                p[1],
+                p[2] * y.cos() - p[0] * y.sin(),
+            ];
+            [
+                p[0] * z.cos() - p[1] * z.sin(),
+                p[0] * z.sin() + p[1] * z.cos(),
+                p[2],
+            ]
+        };
+        Ok(Part {
+            body,
+            at: self.at,
+            axes: [
+                turn([1.0, 0.0, 0.0]),
+                turn([0.0, 1.0, 0.0]),
+                turn([0.0, 0.0, 1.0]),
+            ],
+            smooth: self.smoothness.unwrap_or(smooth).max(0.0),
+            cut: self.cut,
+        })
     }
 }
 
@@ -632,6 +764,7 @@ mod tests {
             json!({"op": "loft", "sections": [[[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 0, 1], [1, 0, 1], [0, 1, 1]]]}),
             json!({"op": "extrude", "outline": [[0, 0], [1, 0], [0, 1]]}),
             json!({"op": "surface", "x": "cos(u)", "y": "sin(u)", "z": "v", "u": [0, 6.5], "wrap": [true, false]}),
+            json!({"op": "blend", "parts": [{"shape": "sphere"}, {"shape": "capsule", "to": [1, 0, 0], "radius": 0.2}], "detail": 16}),
             json!({"op": "terrain", "height": "k*fbm(x, y, 4)", "constants": {"k": 2}}),
             json!({"op": "mesh", "vertices": [0, 0, 0, 1, 0, 0, 0, 1, 0], "faces": [[0, 1, 2]]}),
         ] {

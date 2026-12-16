@@ -10,6 +10,7 @@ loft {sections:[[[x,y,z],...],...],steps,closed,ring,caps}
 extrude {outline:[[x,y],...],height,taper} upward from z=0
 surface {x,y,z: formulas in u,v; u:[a,b],v:[a,b],segments:[n,m],wrap:[bool,bool],constants}
 terrain {size,cuts,height: formula in x,y like "2*fbm(x/4,y/4,6)",constants}
+blend {parts:[{shape:sphere|box|cylinder|torus|capsule,at,rotation,radius or [rx,ry,rz],size,height,tube,to,radius_end,round,cut:true,smoothness}],smoothness,mirror,detail:64} melts bodies into one skin of quads, for creatures, handles and other organic forms; mirror copies x>0 to x<0
 mesh {vertices,faces,edges,uvs}
 *_steps and steps above 1 round the line through the given points.
 
@@ -23,6 +24,7 @@ edit {target,location,move,rotation,scale,look_at,parent,collection,material,smo
 copy {target,location or offset+count,name,linked} | delete {target} | join {target,name}
 modifier {target,type,name,apply,remove,inputs (geometry nodes), and any property of the modifier}
 bmesh {target,do:[{op,on:{faces|edges|verts: "all"|"new"|[indices]|{normal,angle,min,max,sharp,along,boundary,material,sides,nearest}},...}]} with op extrude {by,scale,rotate}, inset {thickness,depth,individual}, transform {by,scale,rotate,pivot}, delete, mark {crease,bevel_weight,seam,sharp,material}, or any bmesh.ops name (bevel {offset,segments,affect:"EDGES"}, subdivide_edges {cuts}, bridge_loops, ...). Object coordinates.
+scatter {on,instance: object or collection,count or density,distance,scale:[min,max],upright,slope,seed,name} thousands of light instances over a surface
 weights {target,groups:{name:{on,weight}}} | shape_key {target,name,value,do}
 
 SHADING, ANIMATION

@@ -31,6 +31,7 @@ class Run:
 step(shading.material)
 step(shading.world)
 step(shading.nodes)
+step(shading.scatter)
 STEPS["keys"] = animate.keys
 
 

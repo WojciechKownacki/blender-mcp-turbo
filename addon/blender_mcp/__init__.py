@@ -40,6 +40,7 @@ def _history_moved(*_args):
 
 jobs.READS.update(
     view=look.view,
+    compare=look.compare,
     scene=scene.scene,
     read=scene.read,
     index=catalog.index,

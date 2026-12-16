@@ -52,7 +52,7 @@ def python(job):
     text = output.getvalue()
     if len(text) > MAX_OUTPUT:
         text = f"... {len(text) - MAX_OUTPUT} characters left out ...\n{text[-MAX_OUTPUT:]}"
-    result = {"result": plain(value, limit=1000, depth=1), "output": text}
+    result = {"result": plain(value, limit=1000), "output": text}
     waiting = interactive_operators()
     if waiting:
         result["warning"] = f"{waiting[0]} waits for the mouse now; the user has to end it with Esc"
