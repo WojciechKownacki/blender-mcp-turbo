@@ -95,13 +95,19 @@ def matrices(angle, low, high, aspect):
                 f"no angle {angle!r}{nearest(angle, known)}; use {', '.join(known)} or [azimuth, elevation]"
             )
         direction = Vector(names[angle]).normalized()
+        # Straight down or up has no azimuth; Blender's top and bottom views keep X to the right.
+        around = math.atan2(direction.x, -direction.y) if math.hypot(direction.x, direction.y) > 1e-6 else 0.0
     elif isinstance(angle, list) and len(angle) == 2:
         around, up = math.radians(angle[0]), math.radians(max(-90, min(90, angle[1])))
         direction = Vector((math.sin(around) * math.cos(up), -math.cos(around) * math.cos(up), math.sin(up)))
     else:
         raise ToolError("an angle is a name or [azimuth, elevation] in degrees; [0, 0] looks from the front")
     middle = (low + high) / 2
-    turn = direction.to_track_quat("Z", "Y").to_matrix()
+    # The eye's axes in the world: right, up, and backwards (towards the viewer). As for the numpad
+    # views of Blender: from the front X points right, from the right Y does, from the top X does
+    # and Y points up the picture. Tracking an axis would flip the top and bottom views.
+    right = Vector((math.cos(around), math.sin(around), 0))
+    turn = Matrix((right, direction.cross(right), direction)).transposed()
     corners = [Vector((x, y, z)) - middle for x in (low.x, high.x) for y in (low.y, high.y) for z in (low.z, high.z)]
     seen = [turn.transposed() @ corner for corner in corners]
     radius = max((high - low).length / 2, 1e-4)

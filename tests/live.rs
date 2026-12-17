@@ -110,6 +110,68 @@ fn pictures_arrive_as_jpeg_and_first() {
     );
 }
 
+/// Draws the scene from each angle and says where the red and the green object lie in the picture.
+const CENTRES: &str = r#"
+import sys, numpy as np
+look = next(m for n, m in sys.modules.items() if n.endswith('blender_mcp.look'))
+objects = [bpy.data.objects['Red'], bpy.data.objects['Green']]
+width, height = 160, 120
+def centre(picture, colour):
+    rows = np.frombuffer(memoryview(picture).cast('B'), np.uint8).reshape(height, width, 4).astype(int)
+    found = np.nonzero(colour(rows[..., 0], rows[..., 1], rows[..., 2]))
+    return found[1].mean(), height - 1 - found[0].mean()  # the rows come from the bottom up
+result = {}
+for angle in ['front', 'back', 'right', 'left', 'top', 'bottom', [0, 90], [90, 90], [0, -90]]:
+    picture = look._shoot([angle], objects, (width, height), {'type': 'MATERIAL'})[0][0]
+    red = centre(picture, lambda r, g, b: (r > g + 50) & (r > b + 50))
+    green = centre(picture, lambda r, g, b: (g > r + 40) & (g > b + 40))
+    result[str(angle)] = [round(red[0] - green[0]), round(red[1] - green[1])]
+result
+"#;
+
+/// The views of Blender's numpad: front has X to the right, right has Y to the right, top has X to
+/// the right and Y up the picture. Red lies at X=3, green at Y=3. Each entry is the direction of
+/// red seen from green in the picture, to the right and down; 0 means about the same place.
+#[test]
+#[ignore = "needs a running Blender"]
+fn every_view_looks_from_the_side_that_its_name_says() {
+    let (_turn, mut client) = blender(CLAUDE);
+    client.run(json!([
+        { "op": "box", "name": "Red", "location": [3, 0, 0], "size": 1 },
+        { "op": "material", "name": "MRed", "color": [1, 0, 0], "target": "Red" },
+        { "op": "cylinder", "name": "Green", "location": [0, 3, 0], "radius": 0.5, "height": 1 },
+        { "op": "material", "name": "MGreen", "color": [0, 1, 0], "target": "Green" },
+    ]));
+    let found = client.call("python", json!({ "code": CENTRES }))["result"].clone();
+    let wanted = [
+        ("front", (1, 0)),
+        ("back", (-1, 0)),
+        ("right", (-1, 0)),
+        ("left", (1, 0)),
+        ("top", (1, 1)),
+        ("bottom", (1, -1)),
+        ("[0, 90]", (1, 1)),
+        ("[90, 90]", (-1, 1)),
+        ("[0, -90]", (1, -1)),
+    ];
+    let mut wrong = Vec::new();
+    for (angle, (right, down)) in wanted {
+        let seen = found[angle]
+            .as_array()
+            .unwrap_or_else(|| panic!("{angle}: {found}"));
+        let (dx, dy) = (seen[0].as_i64().unwrap(), seen[1].as_i64().unwrap());
+        // About a third of the picture is far from "the same place" and near enough to "clearly apart".
+        let fits = |difference: i64, side: i64, sign: i64| match sign {
+            0 => difference.abs() < side / 5,
+            _ => difference * sign > side / 4,
+        };
+        if !fits(dx, 160, right) || !fits(dy, 120, down) {
+            wrong.push(format!("{angle}: red is ({dx}, {dy}) from green"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 #[ignore = "needs a running Blender"]
 fn a_failing_step_is_named_and_the_earlier_ones_stay() {
