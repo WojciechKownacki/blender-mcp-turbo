@@ -8,7 +8,7 @@ jobs.py the main thread, the other modules the work itself.
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, code, files, jobs, link, look, render, scene, steps
+from . import bake, catalog, code, files, jobs, link, look, render, scene, steps
 
 __version__ = "1.0.1"
 
@@ -48,6 +48,7 @@ jobs.READS.update(
 )
 jobs.WRITES.update(
     run=steps.run,
+    bake=bake.bake,
     python=code.python,
     render=render.render,
     file=files.file,

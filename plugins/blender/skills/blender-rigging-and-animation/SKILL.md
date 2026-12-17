@@ -60,4 +60,4 @@ A shape key only moves vertices. For a formula use a driver: `call` `driver_add`
 
 ## Simulations
 
-Add CLOTH, COLLISION, SOFT_BODY or FLUID as modifiers and rigid bodies with `rigidbody.object_add`. Baking with `ptcache.bake_all` blocks Blender while it runs, so keep `scene.rigidbody_world.point_cache.frame_end` and resolutions small and tell the user before a long one.
+Add CLOTH, COLLISION, SOFT_BODY or FLUID as modifiers and rigid bodies with `rigidbody.object_add`. Cloth, soft bodies and particle emitters bake with the `bake` tool: a second Blender without a window does it from a copy of the scene, the window stays usable, and the result comes back as external caches (`bake` with `frames` [1, 120]). Rigid bodies still bake in the window, because Blender cannot move their cache to disk: `ptcache.bake_all` blocks Blender while it runs, so keep `scene.rigidbody_world.point_cache.frame_end` small and tell the user before a long one, or use `rigidbody.bake_to_keyframes`.

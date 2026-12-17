@@ -254,6 +254,19 @@ quick looks; use this for the result.",
         output: None,
     },
     Tool {
+        name: "bake",
+        title: "Bake cloth, soft bodies and particles",
+        description: "Bake every cloth, soft body and particle emitter of the scene in a second \
+Blender without a window, and put the result back as external caches: the timeline shows the baked \
+motion at once and Blender stays usable meanwhile. frames [first, last] sets the range of all of \
+them; without it each keeps its own. The answer lists what was baked and the folder of the caches \
+(next to the .blend file, or in the temporary folder of an unsaved scene). Rigid bodies are not \
+baked here: Blender cannot move their cache to disk; use ptcache.bake_all or rigidbody.bake_to_keyframes.",
+        effect: Effect::Adds,
+        input: || object(json!({ "frames": list(json!({ "type": "integer" })) }), &[]),
+        output: None,
+    },
+    Tool {
         name: "file",
         title: "Import, export and save",
         description: "Work with files without overwriting any. import and export by extension: \

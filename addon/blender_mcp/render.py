@@ -271,9 +271,10 @@ def _save_copy(job, path, frames, folder):
     return copy
 
 
-def _second_blender(copy, folder):
+def second_blender(copy, folder, script="render_frames.py"):
+    """Open the copy in a Blender without a window that runs `script`; it ends when this Blender ends."""
     allowed = bpy.context.preferences.filepaths.use_scripts_auto_execute and not bpy.app.autoexec_fail
-    script = os.path.join(os.path.dirname(__file__), "render_frames.py")
+    script = os.path.join(os.path.dirname(__file__), script)
     return subprocess.Popen(
         [
             bpy.app.binary_path,
@@ -303,7 +304,7 @@ def _animation(job, path, frames):
         return os.path.getsize(counter) if os.path.exists(counter) else 0
 
     try:
-        blender = _second_blender(_save_copy(job, path, frames, folder), folder)
+        blender = second_blender(_save_copy(job, path, frames, folder), folder)
         while blender.poll() is None:
             job.progress = (finished(), total)
             yield jobs.WAITING

@@ -1163,3 +1163,70 @@ fn the_island_can_be_built_and_rendered() {
     assert!(difference.as_f64().unwrap() < 0.05, "{difference}");
     fs::remove_dir_all(&folder).ok();
 }
+
+#[test]
+#[ignore = "needs a running Blender"]
+fn cloth_and_particles_bake_in_a_second_blender_and_come_back() {
+    let (_turn, mut client) = blender(CODEX);
+    let setup = "
+bpy.context.scene.frame_end = 40
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=30, y_subdivisions=30, size=3, location=(0, 0, 3))
+bpy.context.object.name = 'Cloth'
+bpy.context.object.modifiers.new('Cloth', 'CLOTH')
+bpy.ops.mesh.primitive_plane_add(size=1, location=(5, 0, 4))
+bpy.context.object.name = 'Emitter'
+system = bpy.context.object.modifiers.new('P', 'PARTICLE_SYSTEM').particle_system
+system.settings.count = 100
+system.settings.frame_end = 10
+system.settings.lifetime = 40
+bpy.context.view_layer.update()
+";
+    client.call("python", json!({ "code": setup }));
+    let positions = "
+import numpy as np
+scene = bpy.context.scene
+scene.frame_set(20)
+graph = bpy.context.evaluated_depsgraph_get()
+cloth = bpy.data.objects['Cloth'].evaluated_get(graph).to_mesh()
+particles = bpy.data.objects['Emitter'].evaluated_get(graph).particle_systems[0].particles
+result = [
+    [round(float(v), 3) for v in np.array([p.co[:] for p in cloth.vertices]).sum(0)],
+    [round(float(v), 3) for v in np.array([p.location[:] for p in particles]).sum(0)],
+]
+";
+    // In the window: the reference.
+    client.call(
+        "python",
+        json!({ "code": "bpy.ops.ptcache.bake_all(bake=True)" }),
+    );
+    let wanted = client.call("python", json!({ "code": positions }))["result"].clone();
+    client.call(
+        "python",
+        json!({ "code": "bpy.ops.ptcache.free_bake_all()" }),
+    );
+
+    let answer = client.call("bake", json!({ "frames": [1, 40] }));
+    let baked = answer["baked"].as_array().unwrap();
+    assert_eq!(baked.len(), 2, "{answer}");
+    for entry in baked {
+        assert!(entry["frames"].as_u64().unwrap() >= 40, "{entry}");
+    }
+    let folder = PathBuf::from(answer["folder"].as_str().unwrap());
+    assert!(fs::read_dir(&folder).unwrap().count() >= 80);
+    let external = "result = [bpy.data.objects['Cloth'].modifiers['Cloth'].point_cache.use_external, \
+        bpy.data.objects['Emitter'].modifiers['P'].particle_system.point_cache.use_external]";
+    assert_eq!(
+        client.call("python", json!({ "code": external }))["result"],
+        json!([true, true])
+    );
+
+    // The scene reads the baked frames: the same positions as after a bake in the window.
+    let got = client.call("python", json!({ "code": positions }))["result"].clone();
+    assert!(same(&got, &wanted), "{got} against {wanted}");
+    assert!(
+        client
+            .fail("bake", json!({ "frames": [5, 1] }))
+            .contains("frames is")
+    );
+    fs::remove_dir_all(folder).ok();
+}

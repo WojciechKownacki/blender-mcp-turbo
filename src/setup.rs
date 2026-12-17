@@ -21,6 +21,8 @@ macro_rules! addon_files {
 const ADDON: &[(&str, &[u8])] = addon_files![
     "__init__.py",
     "animate.py",
+    "bake.py",
+    "bake_frames.py",
     "blender_manifest.toml",
     "catalog.py",
     "code.py",

@@ -33,7 +33,7 @@ WAITING = object()  # a handler yields this when it waits for Blender, for a ren
 
 READS = {}  # method -> handler(job)
 WRITES = {}
-UNDOABLE = {"run", "python", "file"}  # the writing methods that change the scene
+UNDOABLE = {"run", "python", "file", "bake"}  # the writing methods that change the scene
 DRAWING = {
     "view",
     "compare",
