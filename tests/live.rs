@@ -1299,7 +1299,10 @@ result = [len(mesh.vertices), [round(float(v), 2) for v in points.sum(0)]]
     let baked = "result = bpy.data.objects['Domain'].modifiers['Fluid'].domain_settings.has_cache_baked_mesh";
     let began = Instant::now();
     while client.call("python", json!({ "code": baked }))["result"] != json!(true) {
-        assert!(began.elapsed() < Duration::from_secs(60), "the bake in the window did not end");
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "the bake in the window did not end"
+        );
         std::thread::sleep(Duration::from_millis(250));
     }
     let wanted = client.call("python", json!({ "code": mesh }))["result"].clone();
@@ -1313,7 +1316,10 @@ bpy.data.objects['Domain'].modifiers['Fluid'].domain_settings.cache_directory = 
 
     let answer = client.call("bake", json!({ "frames": [1, 20] }));
     assert_eq!(answer["baked"][0]["kind"], "fluid", "{answer}");
-    assert!(answer["baked"][0]["frames"].as_u64().unwrap() >= 20, "{answer}");
+    assert!(
+        answer["baked"][0]["frames"].as_u64().unwrap() >= 20,
+        "{answer}"
+    );
 
     // A new simulation under other gravity would differ, so the same mesh comes from the folder.
     client.call(

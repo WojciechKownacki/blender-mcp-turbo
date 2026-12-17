@@ -78,7 +78,7 @@ Short requests also mean fewer tokens for the AI to write and read:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bars-tokens-dark.svg">
-  <img src="docs/images/bars-tokens-light.svg" width="100%" alt="What the AI writes for four models: 35.8 kB against 50.9 kB. Weight of a picture: 60 kB, 587 kB, 398 kB. List of tools: 17.6 kB, 19.8 kB, 31 kB">
+  <img src="docs/images/bars-tokens-light.svg" width="100%" alt="What the AI writes for four models: 35.8 kB against 50.9 kB. Weight of a picture: 60 kB, 587 kB, 398 kB. List of tools: 17.8 kB, 19.8 kB, 31 kB">
 </picture>
 
 **Where the others are ahead.** mcp-for-blender builds the cottage 3 ms and the chest 12 ms faster, and its answers are shorter: ours carry the size of every part, 3 to 7 kB per model against 0.2 kB. It also offers asset libraries and AI model generators, which this plugin does not.

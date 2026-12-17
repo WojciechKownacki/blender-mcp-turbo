@@ -25,7 +25,8 @@ impl Hasher for Quick {
         for chunk in bytes.chunks(8) {
             let mut word = [0; 8];
             word[..chunk.len()].copy_from_slice(chunk);
-            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(0x517c_c1b7_2722_0a95);
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(word))
+                .wrapping_mul(0x517c_c1b7_2722_0a95);
         }
     }
 
@@ -142,7 +143,10 @@ impl Mesh {
             let first = if corners.len() <= 4 {
                 key[..corners.len()].copy_from_slice(corners);
                 key.sort_unstable();
-                if key.windows(2).any(|pair| pair[0] >= 0 && pair[0] == pair[1]) {
+                if key
+                    .windows(2)
+                    .any(|pair| pair[0] >= 0 && pair[0] == pair[1])
+                {
                     return Err(format!("face {face} {corners:?} uses a vertex twice"));
                 }
                 small.insert(key, face)

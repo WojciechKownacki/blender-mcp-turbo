@@ -53,9 +53,7 @@ def _bake():
     for entry in entries:
         index = _cache(entry).index  # Blender numbers the cache when it writes the first frame
         mine = [
-            file
-            for file in written
-            if file.startswith(f"{entry['name']}_") and file.endswith(f"_{index:02d}.bphys")
+            file for file in written if file.startswith(f"{entry['name']}_") and file.endswith(f"_{index:02d}.bphys")
         ]
         caches.append({"name": entry["name"], "index": index, "files": len(mine)})
     made = [

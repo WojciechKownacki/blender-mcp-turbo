@@ -1,4 +1,4 @@
-"""The `bake` method: cloth, soft bodies, particles, hair dynamics and fluids baked in a second Blender without a window.
+"""The `bake` method: cloth, soft bodies, particles, hair and fluids baked in a second Blender without a window.
 
 Baking in the open window holds it until the last frame is done. Here the second Blender works
 on a copy of the scene and writes the caches to a folder. The scene then reads them from there as

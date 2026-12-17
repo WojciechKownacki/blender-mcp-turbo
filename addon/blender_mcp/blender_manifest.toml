@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "blender_mcp"
-version = "1.0.2"
+version = "1.0.3"
 name = "Blender MCP"
 tagline = "Lets Codex and Claude Code work in this Blender"
 maintainer = "Wojciech Kownacki"

@@ -1,6 +1,6 @@
 {
   "name": "blender",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Model, shade, animate and render in your running Blender. One call builds a whole model, one call shows it from every side.",
   "author": { "name": "Wojciech Kownacki", "url": "https://github.com/WojciechKownacki" },
   "homepage": "https://github.com/WojciechKownacki/blender-mcp-turbo",

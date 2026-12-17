@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.3
+
+- `bake` now also bakes hair with dynamics and fluid domains. Hair goes the way of cloth. A fluid domain is played in the second Blender, because its own bake job does not run there, and the scene then replays it from the folder (play the timeline from its first frame). Rigid bodies still bake in the window.
+- `bake` gives every cache a name of its own and reads its number back from Blender, so a cloth that stands behind another modifier (Subdivision, Armature) or has a name with letters outside ASCII comes back. Before, the files were looked for by the place of the modifier and "wrote no frames" was the answer.
+- A mesh step with a million vertices costs the server 390 ms instead of 545 ms: the step is read in one pass, and the check for equal faces uses a cheap hash. Against the old bridge, a mesh of 1M vertices is built 8.4 times faster (4161 ms against 493 ms), and one of 100k vertices 6.4 times faster; what is left is mostly Blender itself.
+- The tool list is 17.8 kB (it was 17.6 kB).
+
 ## 1.0.2
 
 - New tool `bake`: cloth, soft bodies and particle emitters are baked in a second Blender without a window, and the scene reads the result back as external caches. The window of Blender stays usable meanwhile (in a test with 22,801 cloth vertices and 150 frames the window stopped for 20.4 s when baked in place and for 0.16 s with `bake`). Rigid bodies still bake in the window, because Blender 5.3 crashes when their cache is moved to disk.
