@@ -144,7 +144,8 @@ to model from, and correct the bands that differ most.",
         description: "List what is in the open Blender scene: settings, selection, and a page of \
 objects with type, parent, world bounds (min, max), face count, modifiers and materials. Filter by \
 name pattern, type (MESH, LIGHT, ...) or collection. check examines each mesh for holes, flipped, \
-overlapping or empty faces, doubles, slivers, loose parts and broken symmetry, says where they are \
+overlapping or empty faces, doubles, slivers, triangles far larger than the rest, loose parts and \
+broken symmetry, says where they are \
 and gives a ready repair step; 'mesh' looks at the mesh itself, 'final' at the result of its \
 modifiers. Call it first when the scene is not empty, and with check before an export.",
         effect: Effect::Reads,

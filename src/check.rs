@@ -16,6 +16,12 @@ const PLACES: usize = 3;
 const SAME_PLACE: f32 = 1e-5;
 /// Triangles longer than this many times their width shade and deform badly.
 const SLIVER: f32 = 100.0;
+/// A triangle with more than this many times the area of the middle face of its mesh is far larger
+/// than the rest: it lights and deforms differently from its neighbours. Faces are compared by
+/// area, but only triangles are asked, because a flat panel between bevels is a quad that is a
+/// thousand times larger than the bevel strips beside it, and that is fine. In the example models
+/// no triangle comes near four times; a mesh of one face has nothing to be larger than.
+const OVERSIZED: f32 = 100.0;
 
 pub struct Arrays<'a> {
     pub vertices: &'a [Point],
@@ -158,6 +164,8 @@ impl Arrays<'_> {
         let mut edges: Vec<(u64, bool)> = Vec::with_capacity(self.corners.len());
         let (mut triangles, mut quads, mut ngons) = (0, 0, 0);
         let (mut empty, mut slivers) = (Finding::default(), Finding::default());
+        let mut areas: Vec<f32> = Vec::with_capacity(faces);
+        let mut triangle_areas: Vec<(f32, u32)> = Vec::new();
         let mut volumes: HashMap<u32, f64> = HashMap::new();
         let spot = size * SAME_PLACE * 4.0;
         let mut spots: Vec<(Cell, u32)> = Vec::with_capacity(faces);
@@ -187,8 +195,21 @@ impl Arrays<'_> {
             if face.len() == 3 && longest * longest > SLIVER * 2.0 * area {
                 slivers.note(center);
             }
+            areas.push(area);
+            if face.len() == 3 {
+                triangle_areas.push((area, index as u32));
+            }
             let cell = center().map(|part| (part / spot).round() as i64);
             spots.push((cell, index as u32));
+        }
+        let mut oversized = Finding::default();
+        if !areas.is_empty() {
+            let half = areas.len() / 2;
+            let (_, typical, _) = areas.select_nth_unstable_by(half, f32::total_cmp);
+            let limit = *typical * OVERSIZED;
+            for &(_, index) in triangle_areas.iter().filter(|(area, _)| *area > limit) {
+                oversized.note(|| middle(self.face(index as usize).iter().map(|c| self.at(*c))));
+            }
         }
         spots.sort_unstable();
         let mut overlapping = Finding::default();
@@ -317,6 +338,12 @@ impl Arrays<'_> {
         }
         if add("slivers", &slivers) {
             advice.push("slivers are needle-thin triangles and shade badly: dissolve an edge");
+        }
+        if add("oversized_triangles", &oversized) {
+            advice.push(
+                "oversized_triangles are far larger than the rest of the mesh and light and deform \
+                 differently: subdivide them, unless they are meant as flat panels",
+            );
         }
         if add("loose_vertices", &loose) | (self.loose_edges > 0) {
             advice.push("loose_vertices and loose_edges are not rendered: delete them if unwanted");
@@ -537,6 +564,59 @@ mod tests {
         let report = examine(&vertices, &[&[0, 1, 2], &[0, 2, 3]]);
         assert_eq!(report["empty_faces"]["count"], 1);
         assert_eq!(report["slivers"]["count"], 1);
+    }
+
+    /// A flat sheet of unit triangles, `side` by `side` squares.
+    fn sheet(side: u32) -> (Vec<Point>, Vec<Vec<u32>>) {
+        let vertices = (0..=side)
+            .flat_map(|y| (0..=side).map(move |x| [x as f32, y as f32, 0.0]))
+            .collect();
+        let at = |x: u32, y: u32| y * (side + 1) + x;
+        let faces = (0..side)
+            .flat_map(|y| (0..side).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                [
+                    vec![at(x, y), at(x + 1, y), at(x + 1, y + 1)],
+                    vec![at(x, y), at(x + 1, y + 1), at(x, y + 1)],
+                ]
+            })
+            .collect();
+        (vertices, faces)
+    }
+
+    #[test]
+    fn a_triangle_far_larger_than_the_rest_is_found() {
+        let (mut vertices, mut faces) = sheet(10);
+        let report = |vertices: &[Point], faces: &[Vec<u32>]| {
+            let faces: Vec<&[u32]> = faces.iter().map(Vec::as_slice).collect();
+            examine(vertices, &faces)
+        };
+        assert!(report(&vertices, &faces)["oversized_triangles"].is_null());
+
+        // Two of its corners are far away, and it is a hundred times the size of the others.
+        let first = vertices.len() as u32;
+        vertices.extend([[20.0, 0.0, 0.0], [220.0, 0.0, 0.0], [20.0, 200.0, 0.0]]);
+        faces.push(vec![first, first + 1, first + 2]);
+        let found = &report(&vertices, &faces)["oversized_triangles"];
+        assert_eq!(found["count"], 1);
+        let near = found["near"][0].as_array().unwrap();
+        assert!(near[0].as_f64().unwrap() > 50.0 && near[1].as_f64().unwrap() > 50.0);
+
+        // Far larger quads are not asked: a flat panel between bevels is one.
+        let (mut vertices, mut faces) = sheet(10);
+        let first = vertices.len() as u32;
+        vertices.extend([
+            [20.0, 0.0, 0.0],
+            [220.0, 0.0, 0.0],
+            [220.0, 200.0, 0.0],
+            [20.0, 200.0, 0.0],
+        ]);
+        faces.push(vec![first, first + 1, first + 2, first + 3]);
+        assert!(report(&vertices, &faces)["oversized_triangles"].is_null());
+
+        // A mesh of one face has no rest to compare with.
+        let alone = [[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0], [0.0, 1000.0, 0.0]];
+        assert!(examine(&alone, &[&[0, 1, 2]])["oversized_triangles"].is_null());
     }
 
     #[test]

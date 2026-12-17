@@ -247,7 +247,7 @@ fn undo_takes_back_the_last_request_and_nothing_before_it() {
         };
         Value::Array((first..first + count).map(step).collect())
     };
-    let mut objects = |client: &mut Client| {
+    let objects = |client: &mut Client| {
         client.call("scene", json!({ "limit": 1 }))["matching"]
             .as_u64()
             .unwrap() as usize
@@ -519,6 +519,45 @@ fn common_wishes_are_found() {
     assert!(exact["details"]["parameters"]["number_cuts"].is_string());
 }
 
+/// A flat sheet of 10 by 10 squares, each of two triangles, and one triangle that is as large as
+/// the whole sheet is wide, a hundred times the area of the others.
+#[test]
+#[ignore = "needs a running Blender"]
+fn a_triangle_far_larger_than_the_rest_is_reported() {
+    let (_turn, mut client) = blender(CODEX);
+    let at = |x: u32, y: u32| y * 11 + x;
+    let mut vertices: Vec<Value> = (0..=10)
+        .flat_map(|y| (0..=10).map(move |x| json!([x, y, 0])))
+        .collect();
+    let mut faces: Vec<Value> = (0..10)
+        .flat_map(|y| (0..10).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            [
+                json!([at(x, y), at(x + 1, y), at(x + 1, y + 1)]),
+                json!([at(x, y), at(x + 1, y + 1), at(x, y + 1)]),
+            ]
+        })
+        .collect();
+    let mut sheet = |name: &str, huge: bool| {
+        if huge {
+            vertices.extend([json!([20, 0, 0]), json!([220, 0, 0]), json!([20, 200, 0])]);
+            faces.push(json!([121, 122, 123]));
+        }
+        let made = json!([{ "op": "mesh", "name": name, "vertices": vertices, "faces": faces }]);
+        client.run(made);
+    };
+    sheet("Fine", false);
+    sheet("Huge", true);
+    let report = client.call("scene", json!({ "type": "MESH", "check": "mesh" }));
+    for object in report["objects"].as_array().unwrap() {
+        let found = &object["mesh"]["oversized_triangles"];
+        match object["name"].as_str().unwrap() {
+            "Fine" => assert!(found.is_null(), "{object}"),
+            _ => assert_eq!(found["count"], 1, "{object}"),
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs a running Blender"]
 fn a_million_vertices_pass_at_once() {
@@ -578,7 +617,8 @@ fn the_example_models_can_be_built() {
         client.run(steps);
         let scene = client.call("scene", json!({ "type": "MESH", "check": "mesh" }));
         for object in scene["objects"].as_array().unwrap() {
-            for flaw in ["empty_faces", "flipped_neighbours", "double_vertices"] {
+            let flaws = ["empty_faces", "flipped_neighbours", "double_vertices"];
+            for flaw in flaws.into_iter().chain(["oversized_triangles"]) {
                 assert!(object["mesh"][flaw].is_null(), "{name}: {object}");
             }
         }
@@ -874,6 +914,13 @@ fn the_island_can_be_built_and_rendered() {
     }
     let scene = client.call("scene", json!({ "type": "MESH", "limit": 1 }));
     assert_eq!(scene["matching"], 133);
+    let checked = client.call(
+        "scene",
+        json!({ "type": "MESH", "limit": 200, "check": "mesh" }),
+    );
+    for object in checked["objects"].as_array().unwrap() {
+        assert!(object["mesh"]["oversized_triangles"].is_null(), "{object}");
+    }
     let folder = folder("island");
     let size = json!({ "resolution": [640, 360], "samples": 16, "frame": 345 });
     for index in 0..5 {
