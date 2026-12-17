@@ -446,3 +446,22 @@ fn the_examples_in_the_skills_work() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(tried > 10, "{tried}");
 }
+
+/// The models whose pictures the README shows.
+#[test]
+#[ignore = "needs a running Blender"]
+fn the_example_models_can_be_built() {
+    let (_turn, mut client) = blender(CLAUDE);
+    for name in ["sword", "chest", "armchair", "cottage"] {
+        let path = format!("{}/docs/examples/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        let steps: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        client.call("replace_file", json!({ "action": "new" }));
+        client.run(steps);
+        let scene = client.call("scene", json!({ "type": "MESH", "check": "mesh" }));
+        for object in scene["objects"].as_array().unwrap() {
+            for flaw in ["empty_faces", "flipped_neighbours", "double_vertices"] {
+                assert!(object["mesh"][flaw].is_null(), "{name}: {object}");
+            }
+        }
+    }
+}

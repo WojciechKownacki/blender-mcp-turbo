@@ -1,0 +1,69 @@
+# Builds the programs on a version tag, puts them into the plugin folder on main, where Codex
+# and Claude Code fetch them, and publishes them as a release.
+# Both only update a plugin whose version number has changed, so every release needs a new one.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: blender-mcp.exe }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: blender-mcp-linux-x64 }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, name: blender-mcp-linux-arm64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: blender-mcp-macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: blender-mcp-macos-x64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: cp target/${{ matrix.target }}/release/blender-mcp${{ runner.os == 'Windows' && '.exe' || '' }} ${{ matrix.name }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.name }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/download-artifact@v8
+        with:
+          path: programs
+          merge-multiple: true
+      - name: Put the programs into the plugin
+        run: |
+          chmod +x programs/*
+          cp programs/* plugins/blender/server/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add plugins/blender/server
+          git diff --cached --quiet || git commit -m "Programs of $TAG"
+          git push origin main
+      - name: Publish the release
+        run: |
+          ./programs/blender-mcp-linux-x64 package programs/blender_mcp-addon.zip
+          (cd programs && sha256sum * > SHA256SUMS)
+          gh release create "$TAG" programs/* --title "$TAG" --generate-notes

@@ -7,6 +7,7 @@ use crate::{check, compare, picture, session, setup, steps};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::sync::{Arc, Mutex};
@@ -169,14 +170,20 @@ fn check_meshes(data: &str, body: &[u8]) -> Result<String, String> {
         loose_edges: usize,
     }
     let mut scene: Value = serde_json::from_str(data).map_err(|error| error.to_string())?;
+    let mut seen: HashMap<(&[u8], usize), Value> = HashMap::new();
     for object in scene["objects"].as_array_mut().into_iter().flatten() {
         let Ok(place) = serde_json::from_value::<Place>(object["mesh"].clone()) else {
             continue;
         };
         let words = place.vertices * 3 + place.corners + place.faces;
         let bytes = body.get(place.at..place.at + words * 4);
+        let bytes = bytes.ok_or("Blender sent too little")?;
+        if let Some(twin) = seen.get(&(bytes, place.loose_edges)) {
+            object["mesh"] = json!({ "same_as": twin });
+            continue;
+        }
+        seen.insert((bytes, place.loose_edges), object["name"].clone());
         let words: Vec<u32> = bytes
-            .ok_or("Blender sent too little")?
             .as_chunks::<4>()
             .0
             .iter()

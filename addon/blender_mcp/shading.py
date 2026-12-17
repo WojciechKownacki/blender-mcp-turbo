@@ -39,8 +39,8 @@ def set_socket(socket, value):
 
 def socket_named(sockets, key, node):
     """A socket by position, name, or name with underscores. Unused variants are skipped."""
-    if isinstance(key, int) and -len(sockets) <= key < len(sockets):
-        return sockets[key]
+    if str(key).isdigit() and int(key) < len(sockets):
+        return sockets[int(key)]
     usable = [socket for socket in sockets if socket.enabled] or list(sockets)
     wanted = str(key).replace("_", " ").casefold()
     for match in (
@@ -51,7 +51,8 @@ def socket_named(sockets, key, node):
         if found:
             return found
     names = [socket.name for socket in usable]
-    raise ToolError(f"{node.name!r} has no socket {key!r}{nearest(key, names)}; it has {', '.join(names)}")
+    choice = f"it has {', '.join(names)}, or use 0, 1, ..."
+    raise ToolError(f"{node.name!r} has no socket {key!r}{nearest(key, names)}; {choice}")
 
 
 def load_image(path):

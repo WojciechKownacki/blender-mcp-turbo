@@ -255,20 +255,46 @@ pub fn launch(blender: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot start {}: {error}", blender.display()))
 }
 
+/// On Windows every new process inherits the pipes to the client, and through `launch` Blender
+/// would as well. The client would then see this server as running until Blender is closed.
+#[cfg(windows)]
+fn keep_pipes_to_ourselves() {
+    use std::ffi::c_void;
+    use std::io::{stderr, stdin, stdout};
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    for handle in [
+        stdin().as_raw_handle(),
+        stdout().as_raw_handle(),
+        stderr().as_raw_handle(),
+    ] {
+        // SAFETY: the handles of the standard streams stay open as long as the process runs.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
 /// Opens Blender in a window of its own and waits until the add-on answers.
 pub fn start(blender: &Path, client: &str) -> Result<String, String> {
     let before: Vec<u32> = session::list().iter().map(|session| session.pid).collect();
-    let launcher = env::current_exe()
-        .and_then(|program| {
-            Command::new(program)
-                .arg("launch")
-                .arg(blender)
-                .stdin(Stdio::null())
-                .output()
-        })
-        .map_err(|error| format!("cannot start Blender: {error}"))?;
-    if !launcher.status.success() {
-        return Err(last_lines(&launcher));
+    #[cfg(windows)]
+    keep_pipes_to_ourselves();
+    // No pipe to the launcher either: Blender would inherit it, and waiting for its end would
+    // mean waiting for Blender.
+    let launched = env::current_exe().and_then(|program| {
+        Command::new(program)
+            .arg("launch")
+            .arg(blender)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    });
+    if !launched.is_ok_and(|status| status.success()) {
+        return Err(format!("cannot start {}", blender.display()));
     }
     let deadline = Instant::now() + START_PATIENCE;
     while Instant::now() < deadline {

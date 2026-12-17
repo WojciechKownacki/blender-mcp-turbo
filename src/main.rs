@@ -143,10 +143,10 @@ fn set_up(options: &[&str]) -> Result<(), String> {
     }
     say(setup::install(&blender))?;
     for client in chosen {
-        client.add_plugin(source.as_deref())?;
         if client.remove_old_server()? {
             println!("{}: the entry of version 0.2 was removed.", client.name());
         }
+        client.add_plugin(source.as_deref())?;
         println!(
             "{}: the plugin is installed. Start a new session to use it.",
             client.name()

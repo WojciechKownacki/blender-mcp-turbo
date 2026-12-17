@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::{env, fs};
 
 /// Where the clients get the plugin from, unless `--from` names a folder.
-const SOURCE: &str = "WojciechKownacki/blender-mcp-rust";
+const SOURCE: &str = "WojciechKownacki/blender-mcp-turbo";
 const PLUGIN: &str = "blender@blender-mcp";
 /// The name under which the README of version 0.2 told people to register the server.
 const OLD_SERVER: &str = "blender";
@@ -105,11 +105,14 @@ impl Client {
     }
 }
 
-/// Whether the description of a server names a program called blender-mcp.
+/// Whether the description of a server names a program called blender-mcp. The server of the
+/// plugin has the same name in Codex and does not count.
 fn starts_this_program(entry: &str) -> bool {
     entry.lines().any(|line| {
         let line = line.trim().to_ascii_lowercase();
-        line.trim_start_matches('"').starts_with("command") && line.contains("blender-mcp")
+        line.trim_start_matches('"').starts_with("command")
+            && line.contains("blender-mcp")
+            && !line.contains("\"./server/")
     })
 }
 
@@ -119,7 +122,12 @@ pub fn own_checkout() -> Option<PathBuf> {
     program
         .ancestors()
         .find(|folder| is_checkout(folder))
-        .map(Path::to_owned)
+        .map(|folder| plain(&folder.to_string_lossy()).into())
+}
+
+/// Windows returns resolved paths as `\\?\C:\...`, which Claude Code does not accept.
+fn plain(path: &str) -> &str {
+    path.strip_prefix(r"\\?\").unwrap_or(path)
 }
 
 fn is_checkout(folder: &Path) -> bool {
@@ -152,6 +160,15 @@ mod tests {
             "blender:\n  Command: uvx\n  Args: other-mcp\n"
         ));
         assert!(!starts_this_program("no server blender-mcp"));
+        assert!(!starts_this_program(
+            "{\n  \"transport\": {\n    \"command\": \"./server/blender-mcp\"\n  }\n}"
+        ));
+    }
+
+    #[test]
+    fn paths_are_handed_over_in_their_usual_form() {
+        assert_eq!(plain(r"\\?\C:\tools\blender"), r"C:\tools\blender");
+        assert_eq!(plain("/opt/blender-mcp"), "/opt/blender-mcp");
     }
 
     #[test]

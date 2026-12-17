@@ -183,7 +183,8 @@ impl Arrays<'_> {
                 empty.note(center);
                 continue;
             }
-            if longest * longest > SLIVER * 2.0 * area {
+            // Long quads are fine: every bevel along a board makes some.
+            if face.len() == 3 && longest * longest > SLIVER * 2.0 * area {
                 slivers.note(center);
             }
             let cell = center().map(|part| (part / spot).round() as i64);
@@ -315,7 +316,7 @@ impl Arrays<'_> {
             );
         }
         if add("slivers", &slivers) {
-            advice.push("slivers shade badly: add edge loops or dissolve the edge between them");
+            advice.push("slivers are needle-thin triangles and shade badly: dissolve an edge");
         }
         if add("loose_vertices", &loose) | (self.loose_edges > 0) {
             advice.push("loose_vertices and loose_edges are not rendered: delete them if unwanted");

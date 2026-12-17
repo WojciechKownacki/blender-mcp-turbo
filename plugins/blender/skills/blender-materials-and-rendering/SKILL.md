@@ -39,6 +39,8 @@ Always light the scene; the default is dark. This suits most objects of about on
 ]
 ```
 
+A light behind the subject can draw a hard edge on the backdrop; `"data": {"spread": 0.9}` narrows it.
+
 Outdoors use one `SUN` (`power` 3-5, `size` 1-3 degrees) and `world` with `"sky": true` at `strength` 0.3-1.
 
 ## Camera

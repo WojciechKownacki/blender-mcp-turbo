@@ -1,0 +1,17 @@
+#!/bin/sh
+# Starts the program for this system. Windows uses blender-mcp.exe next to this file instead.
+here=$(dirname "$0")
+case "$(uname -s)-$(uname -m)" in
+Linux-x86_64) system=linux-x64 ;;
+Linux-aarch64) system=linux-arm64 ;;
+Darwin-arm64) system=macos-arm64 ;;
+Darwin-x86_64) system=macos-x64 ;;
+*) system=$(uname -s)-$(uname -m) ;;
+esac
+program=$here/blender-mcp-$system
+if [ ! -f "$program" ]; then
+  echo "This copy of the plugin has no program for $system." >&2
+  echo "Update the plugin, or build the program: cargo build --release" >&2
+  exit 1
+fi
+exec "$program" "$@"
