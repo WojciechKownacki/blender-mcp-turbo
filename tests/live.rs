@@ -231,6 +231,59 @@ fn two_assistants_at_once_do_not_mix() {
     );
 }
 
+/// Requests that follow each other at once still get an undo step each, and a request that only
+/// looks at the scene gets none.
+#[test]
+#[ignore = "needs a running Blender"]
+fn undo_takes_back_the_last_request_and_nothing_before_it() {
+    let (_turn, mut client) = blender(CODEX);
+    if client.call("session", json!({}))["running"][0]["background"] == true {
+        return; // Blender keeps no undo history without a window
+    }
+    let boxes = |first: usize, count: usize| {
+        let step = |i: usize| {
+            json!({ "op": "box", "name": format!("b{i}"), "size": 0.5,
+            "location": [i % 50 * 2, i / 50 * 2, 0] })
+        };
+        Value::Array((first..first + count).map(step).collect())
+    };
+    let mut objects = |client: &mut Client| {
+        client.call("scene", json!({ "limit": 1 }))["matching"]
+            .as_u64()
+            .unwrap() as usize
+    };
+    for base in [10, 500, 2000] {
+        client.call("replace_file", json!({ "action": "new" }));
+        client.run(boxes(0, base));
+        client.run(boxes(base, 5)); // right after the first, and still its own step
+        let counted = client.call("python", json!({ "code": "len(bpy.data.objects)" }));
+        assert_eq!(counted["result"], base + 5);
+        let began = Instant::now();
+        let undone = client.call("undo", json!({}));
+        assert!(began.elapsed() < Duration::from_secs(2));
+        assert_eq!(undone["undone"].as_array().unwrap().len(), 1, "{undone}");
+        assert_eq!(objects(&mut client), base);
+        client.call("undo", json!({}));
+        assert_eq!(objects(&mut client), 0);
+    }
+    // Code that changes something has a step of its own; code that only reads has none.
+    client.call("replace_file", json!({ "action": "new" }));
+    client.run(boxes(0, 5));
+    client.call(
+        "python",
+        json!({ "code": "bpy.data.objects['b0'].location.x = 9" }),
+    );
+    client.call(
+        "python",
+        json!({ "code": "bpy.data.objects['b0'].location.x" }),
+    );
+    client.call("undo", json!({}));
+    assert_eq!(client.value("data.objects[\"b0\"].location.x"), json!(0.0));
+    assert_eq!(objects(&mut client), 5);
+    client.call("undo", json!({}));
+    assert_eq!(objects(&mut client), 0);
+}
+
 #[test]
 #[ignore = "needs a running Blender"]
 fn a_long_call_reports_progress_and_can_be_cancelled() {

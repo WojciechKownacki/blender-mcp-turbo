@@ -26,7 +26,7 @@ ATTENTIVE = 600.0  # seconds after the last request during which the pump waits 
 REST = 0.05  # timer interval with a client that has been silent for longer than that
 EMPTY = 0.2  # timer interval without any client
 OVERTAKE = 0.25  # a writing request older than this lets reading requests pass
-UNDO_DELAY = 0.2  # a burst of requests closer together than this becomes one undo step
+UNDO_DELAY = 0.2  # a change gets its undo step once no other writing request has followed for this long
 USER_PATIENCE = 20.0  # longest wait for the user to finish dragging or painting
 
 WAITING = object()  # a handler yields this when it waits for Blender, for a render for example
@@ -70,6 +70,7 @@ class Job:
         "reported",
         "blocked",
         "waiting",
+        "unchanged",
     )
 
     def __init__(self, client, header, body):
@@ -85,6 +86,7 @@ class Job:
         self.progress = self.reported = None  # (done, total), sent to the client between slices
         self.blocked = None  # since when the user has been in the way
         self.waiting = False  # it has nothing to do until Blender or another process moves on
+        self.unchanged = False  # it ran and left the scene as it was, so it needs no undo step
 
 
 _inbox = collections.deque()  # filled by socket threads
@@ -216,8 +218,8 @@ def _advance(job):
             handler = READS.get(job.method) or WRITES.get(job.method)
             if handler is None:
                 raise ToolError(f"unknown method {job.method!r}; the add-on and the server differ in version")
-            if job.method in WRITES and _unsaved_undo and _unsaved_undo[0] != job.client.owner:
-                save_undo()  # changes of two clients never share an undo step
+            if job.method in WRITES and _unsaved_undo and (_unsaved_undo[0] != job.client.owner or not unsettled):
+                save_undo()  # every request has an undo step of its own, and so has every client
             with _in_window():
                 value = handler(job)
             if not inspect.isgenerator(value):
@@ -313,7 +315,7 @@ def _next_job():
 
 def _mark_changed(job):
     global _unsaved_undo
-    if job.method in UNDOABLE:
+    if job.method in UNDOABLE and not job.unchanged:
         label = f"{job.client.name}: {job.params.get('label') or job.method}"
         _unsaved_undo = (job.client.owner, label, time.perf_counter())
 
