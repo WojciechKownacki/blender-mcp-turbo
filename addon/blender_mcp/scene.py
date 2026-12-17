@@ -111,7 +111,9 @@ def read(job):
     paths = job.params.get("paths")
     if not isinstance(paths, list) or not paths:
         raise ToolError('paths must be a list such as ["scene.render.engine"]')
-    limit, depth = job.params.get("limit", 100), job.params.get("depth", 1)
+    limit, depth, offset = job.params.get("limit", 100), job.params.get("depth", 1), job.params.get("offset", 0)
+    if not all(isinstance(item, int) and item >= 0 for item in (limit, offset)):
+        raise ToolError("limit and offset are whole numbers from 0 up")
     out = {}
     for path in paths:
         try:
@@ -119,7 +121,7 @@ def read(job):
             if isinstance(value, bpy.types.bpy_struct):
                 out[path] = {"is": label(value), **describe(value, limit, depth - 1)}
             else:
-                out[path] = plain(value, limit, depth - 1)
+                out[path] = plain(value, limit, depth - 1, offset, f"paths [{path!r}]")
         except ToolError as exc:
             if len(paths) == 1:
                 raise

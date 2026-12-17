@@ -347,8 +347,28 @@ def label(value):
     return f"<{type(value).__name__} {name!r}>" if name else f"<{type(value).__name__}>"
 
 
-def plain(value, limit=100, depth=0):
-    """A JSON value for anything RNA returns. `depth` levels of structs are written out."""
+def _page(items, shown, offset, count, where):
+    """What comes back for a long list: its size, where this part starts, and how to get the next."""
+    if not offset and count <= shown:
+        return items
+    end = offset + len(items)
+    page = {"count": count, "from": offset, "items": items}
+    if end < count:
+        page["next_offset"] = end
+        page["more"] = (
+            f"{count - end} more: call inspect with {where} and offset {end}"
+            if where
+            else f"{count - end} more that are not shown"
+        )
+    return page
+
+
+def plain(value, limit=100, depth=0, offset=0, where=None):
+    """A JSON value for anything RNA returns. `depth` levels of structs are written out.
+
+    A list or collection longer than `limit` comes as a page that starts at `offset`; `where` says
+    in words how to ask for the next one.
+    """
     if value is None or isinstance(value, (bool, int, str)):
         return value
     if isinstance(value, float):
@@ -356,10 +376,12 @@ def plain(value, limit=100, depth=0):
     if isinstance(value, bpy.types.bpy_struct):
         return describe(value, limit, depth - 1) if depth > 0 else label(value)
     if isinstance(value, bpy.types.bpy_prop_collection):
-        items = [plain(item, limit, depth - 1) for item in value[:limit]]
+        part = value[offset : offset + limit]
         if depth <= 0:
-            items = [getattr(item, "name", None) or label(item) for item in value[:limit]]
-        return items if len(value) <= limit else {"count": len(value), "first": items}
+            items = [getattr(item, "name", None) or label(item) for item in part]
+        else:
+            items = [plain(item, limit, depth - 1) for item in part]
+        return _page(items, limit, offset, len(value), where)
     if isinstance(value, mathutils.Matrix):
         return [[number(part) for part in row] for row in value]
     if isinstance(value, (set, frozenset)):
@@ -369,8 +391,8 @@ def plain(value, limit=100, depth=0):
     if isinstance(value, IDPropertyGroup):
         return plain(value.to_dict(), limit, depth)
     if hasattr(value, "__len__") and hasattr(value, "__getitem__"):
-        items = [plain(item, limit, depth) for item in value[:limit]]
-        return items if len(value) <= limit else {"count": len(value), "first": items}
+        items = [plain(item, limit, depth) for item in value[offset : offset + limit]]
+        return _page(items, limit, offset, len(value), where)
     return str(value)
 
 
@@ -386,7 +408,7 @@ def describe(struct, limit=100, depth=0):
         if name in skipped or is_hidden(struct, name):
             continue
         try:
-            out[name] = plain(getattr(struct, name), min(limit, 20), depth)
+            out[name] = plain(getattr(struct, name), min(limit, 20), depth, where=f"the path of its '{name}'")
         except Exception as exc:  # some properties raise in some states
             out[name] = f"<unreadable: {exc}>"
     for name, value in struct.items() if hasattr(struct, "items") else ():

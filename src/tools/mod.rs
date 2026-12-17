@@ -181,7 +181,8 @@ modifiers. Call it first when the scene is not empty, and with check before an e
         description: "Read any Blender data by path, several at once: \
 data.objects[\"Cube\"].modifiers[0], data.materials[\"Wood\"].node_tree.nodes, \
 scene.render.resolution_x. A struct comes back with all its properties, a collection with its \
-names. depth 2 also writes out what it contains. Paths start with data, scene, view_layer, \
+names, as many as limit; a longer one says how many more there are and the offset of the next page. \
+depth 2 also writes out what it contains. Paths start with data, scene, view_layer, \
 context, preferences or window_manager. The same paths work in the set, call and keys steps of run.",
         effect: Effect::Reads,
         input: || {
@@ -190,6 +191,7 @@ context, preferences or window_manager. The same paths work in the set, call and
                     "paths": list(json!({ "type": "string" })),
                     "depth": { "type": "integer" },
                     "limit": { "type": "integer", "description": "Most items per collection, default 100" },
+                    "offset": { "type": "integer", "description": "Items to skip in a long collection; the answer names the next offset" },
                 }),
                 &["paths"],
             )

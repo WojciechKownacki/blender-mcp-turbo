@@ -558,6 +558,60 @@ fn a_triangle_far_larger_than_the_rest_is_reported() {
     }
 }
 
+/// A long list is never cut off without a word: it says how many there are and where the next page starts.
+#[test]
+#[ignore = "needs a running Blender"]
+fn a_long_list_says_how_to_get_the_next_page() {
+    let (_turn, mut client) = blender(CODEX);
+    let steps: Vec<Value> = (0..300)
+        .map(|i| json!({ "op": "empty", "name": format!("e{i:03}") }))
+        .collect();
+    client.run(json!(steps));
+    let mut names = Vec::new();
+    let mut offset = 0;
+    let mut pages = 0;
+    loop {
+        let asked = json!({ "paths": ["data.objects"], "offset": offset });
+        let page = client.call("inspect", asked)["values"]["data.objects"].clone();
+        pages += 1;
+        assert_eq!(page["count"], 300, "{page}");
+        assert_eq!(page["from"], offset);
+        names.extend(page["items"].as_array().unwrap().iter().cloned());
+        match page["next_offset"].as_u64() {
+            Some(next) => {
+                assert!(
+                    page["more"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("offset {next}"))
+                );
+                offset = next;
+            }
+            None => break,
+        }
+    }
+    assert_eq!(pages, 3);
+    let mut sorted = names.clone();
+    sorted.sort_by_key(|name| name.as_str().unwrap().to_owned());
+    sorted.dedup();
+    assert_eq!((names.len(), sorted.len()), (300, 300));
+    // A short list stays a plain list, a long one inside a struct says where it goes on.
+    assert_eq!(client.value("data.objects")["count"], 300);
+    let few = client.call(
+        "inspect",
+        json!({ "paths": ["data.objects"], "limit": 1000 }),
+    );
+    assert_eq!(few["values"]["data.objects"].as_array().unwrap().len(), 300);
+    client.call("replace_file", json!({ "action": "new" }));
+    client.run(json!([{ "op": "sphere", "name": "Ball", "quads": 8 }]));
+    let ball = client.call("inspect", json!({ "paths": ["data.meshes[\"Ball\"]"] }));
+    let vertices = &ball["values"]["data.meshes[\"Ball\"]"]["vertices"];
+    assert!(
+        vertices["more"].as_str().unwrap().contains("'vertices'"),
+        "{vertices}"
+    );
+}
+
 #[test]
 #[ignore = "needs a running Blender"]
 fn a_million_vertices_pass_at_once() {
