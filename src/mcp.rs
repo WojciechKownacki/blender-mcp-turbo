@@ -49,6 +49,19 @@ struct Message<'a> {
     params: Option<&'a RawValue>,
 }
 
+/// A message of the usual shape, read in one pass. A request can carry a whole mesh, and every
+/// further pass over its text costs as much as the first. What does not fit goes through
+/// `Message`, which finds out what is wrong with it.
+#[derive(Deserialize)]
+struct Usual<'a> {
+    #[serde(borrow)]
+    id: Option<&'a RawValue>,
+    #[serde(borrow)]
+    method: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    params: Option<Params<'a>>,
+}
+
 #[derive(Deserialize, Default)]
 struct Params<'a> {
     #[serde(borrow)]
@@ -271,20 +284,34 @@ impl Server {
     }
 
     fn receive(self: &Arc<Self>, line: &[u8]) {
-        let message: Message = match serde_json::from_slice(line) {
-            Ok(message) => message,
-            Err(error) if error.is_data() => {
-                return self.refuse("null", INVALID_REQUEST, "not a JSON-RPC request", None);
-            }
-            Err(error) => return self.refuse("null", PARSE_ERROR, &error.to_string(), None),
-        };
-        let Some(method) = message.method else {
+        let (id, method, params): (_, _, Result<Params, serde_json::Error>) =
+            match serde_json::from_slice::<Usual>(line) {
+                Ok(usual) => (usual.id, usual.method, Ok(usual.params.unwrap_or_default())),
+                Err(_) => {
+                    let message: Message = match serde_json::from_slice(line) {
+                        Ok(message) => message,
+                        Err(error) if error.is_data() => {
+                            return self.refuse(
+                                "null",
+                                INVALID_REQUEST,
+                                "not a JSON-RPC request",
+                                None,
+                            );
+                        }
+                        Err(error) => {
+                            return self.refuse("null", PARSE_ERROR, &error.to_string(), None);
+                        }
+                    };
+                    let params = message.params.map_or(Ok(Params::default()), |params| {
+                        serde_json::from_str(params.get())
+                    });
+                    (message.id, message.method, params)
+                }
+            };
+        let Some(method) = method else {
             return; // a response; this server never asks anything
         };
-        let params: Result<Params, _> = message.params.map_or(Ok(Params::default()), |params| {
-            serde_json::from_str(params.get())
-        });
-        let Some(id) = message.id.map(RawValue::get) else {
+        let Some(id) = id.map(RawValue::get) else {
             if method == "notifications/cancelled"
                 && let Ok(Params {
                     cancelled: Some(id),
