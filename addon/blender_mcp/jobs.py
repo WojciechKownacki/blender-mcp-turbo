@@ -361,6 +361,7 @@ def save_undo():
             if bpy.ops.ed.undo_push.poll():
                 bpy.ops.ed.undo_push(message=label[:60])
                 history.append((owner, label, users_last_action()))
+                del history[: -max(1, bpy.context.preferences.edit.undo_steps)]  # Blender keeps no more
                 undone.clear()
 
 
