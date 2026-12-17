@@ -37,6 +37,7 @@ UNDOABLE = {"run", "python", "file"}  # the writing methods that change the scen
 
 history = []  # undo steps made here that can be taken back: (owner, label, mark of the user's work)
 undone = []  # the same steps after undo, for redo
+unsettled = []  # put the scene's settings back, once Blender has finished a render that the client gave up
 
 facts = {}  # shown to clients when they connect; written by the main thread only
 epoch = 0  # grows when undo or opening a file invalidates every reference to Blender's data
@@ -68,6 +69,7 @@ class Job:
         "progress",
         "reported",
         "blocked",
+        "waiting",
     )
 
     def __init__(self, client, header, body):
@@ -82,6 +84,7 @@ class Job:
         self.cancelled = False
         self.progress = self.reported = None  # (done, total), sent to the client between slices
         self.blocked = None  # since when the user has been in the way
+        self.waiting = False  # it has nothing to do until Blender or another process moves on
 
 
 _inbox = collections.deque()  # filled by socket threads
@@ -93,7 +96,7 @@ _last_request = 0.0
 _last_tick = 0.0
 _tick_ended = 0.0
 _current = None  # the job whose code is on the stack right now
-_waiting = False  # the last job to run has nothing to do until Blender moves on
+_idle = False  # the last job to run is waiting, so the pump must not hurry
 _guard = threading.Lock()  # protects _interruptible
 _interruptible = None
 _interrupt_reason = None
@@ -205,8 +208,8 @@ def _in_window():
 
 def _advance(job):
     """Run the job up to its next pause. Return True when it is finished."""
-    global _current, _waiting
-    _current, _waiting = job, False
+    global _current
+    _current = job
     try:
         if job.steps is None:
             job.started = time.perf_counter()
@@ -222,7 +225,7 @@ def _advance(job):
                 return True
             job.steps = value
         with _in_window():
-            _waiting = next(job.steps) is WAITING
+            job.waiting = next(job.steps) is WAITING
         return False
     except StopIteration as stop:
         _finish(job, True, stop.value)
@@ -249,7 +252,11 @@ def interactive_operators(everything=False):
     They hold on to the data they started with. Changing it under them, or loading a file, can
     crash Blender. Add-ons keep harmless ones running all the time, so those do not count, and
     neither do moving the view and rendering, unless `everything` from Blender itself is asked for.
+    A finished render stays in Blender's list until the mouse moves, so there the job decides.
     """
+    harmless = () if everything else ("VIEW3D_OT_", "VIEW2D_OT_")
+    if not everything or not bpy.app.is_job_running("RENDER"):
+        harmless += ("RENDER_OT_",)
     found = []
     for window in bpy.context.window_manager.windows:
         for operator in window.modal_operators:
@@ -257,25 +264,33 @@ def interactive_operators(everything=False):
             module = getattr(getattr(bpy.types, name, None), "__module__", "bpy.types")
             if module.partition(".")[0] not in {"bpy", "bpy_types", "bl_operators"}:
                 continue
-            if everything or not name.startswith(("VIEW3D_OT_", "VIEW2D_OT_", "RENDER_OT_")):
+            if not name.startswith(harmless):
                 found.append(name)
     return found
+
+
+def _give_up(job):
+    """End a job that was started, or not started yet."""
+    if job.steps is not None:
+        with _in_window():
+            job.steps.close()
+        _mark_changed(job)
 
 
 def _wait_for_user(job):
     """True while a change has to wait. Gives up after a while and says why."""
     busy = interactive_operators()
-    if not busy:
+    if unsettled and _unsaved_undo and (job.method == "undo" or job.client.owner != _unsaved_undo[0]):
+        busy.append("a cancelled render")  # the undo step that is due now would keep its settings
+    if not busy or job.waiting:  # a waiting job changes nothing
         job.blocked = None
         return False
     now = time.perf_counter()
     job.blocked = job.blocked or now
     if now - job.blocked > USER_PATIENCE:
         _writes.remove(job)
-        if job.steps is not None:
-            job.steps.close()
-            _mark_changed(job)
-        message = f"the user is in the middle of {busy[0]} in Blender; ask them to finish it or to press Esc"
+        _give_up(job)
+        message = f"Blender is in the middle of {busy[0]}; ask the user to finish it or to press Esc"
         _finish(job, False, {"message": message, "completed": (job.progress or (0,))[0]})
     return True
 
@@ -284,10 +299,7 @@ def _next_job():
     """Oldest request first, except that reads pass a write that has been running for long."""
     for queue in (_reads, _writes):
         while queue and queue[0].cancelled:
-            job = queue.popleft()
-            if job.steps is not None:
-                job.steps.close()
-                _mark_changed(job)
+            _give_up(queue.popleft())
     if not _writes or _wait_for_user(_writes[0]):
         return _reads[0] if _reads else None
     write = _writes[0]
@@ -339,18 +351,18 @@ def data_replaced(file_loaded):
 
 def _work(until):
     """Run queued requests until the time is used up or the queue is empty. Return True if any ran."""
-    global _last_request, _waiting
-    worked = False
+    global _last_request, _idle
+    worked = _idle = False
     while time.perf_counter() < until:
         _sort_inbox()
         job = _next_job()
         if job is None:
-            _waiting = bool(_writes)  # for the user
+            _idle = bool(_writes)  # for the user
             break
         worked = True
         queue = _reads if job.method in READS else _writes
         done = _advance(job)
-        while not done and not _waiting and not job.cancelled and time.perf_counter() < until:
+        while not done and not job.waiting and not job.cancelled and time.perf_counter() < until:
             done = _advance(job)
         if done:
             queue.remove(job)
@@ -358,7 +370,8 @@ def _work(until):
         elif job.progress and job.progress != job.reported:
             job.reported = job.progress
             job.client.send({"id": job.id, "progress": job.progress})
-        if _waiting:
+        if not done and job.waiting:
+            _idle = True
             return False
     if worked:
         _last_request = time.perf_counter()
@@ -381,9 +394,9 @@ def _tick():
         worked = _work(until)
 
     now = time.perf_counter()
-    if _unsaved_undo and not _writes and now - _unsaved_undo[2] > UNDO_DELAY:
+    if _unsaved_undo and not _writes and not unsettled and now - _unsaved_undo[2] > UNDO_DELAY:
         save_undo()
-    busy = bool(_inbox or _reads or _writes) and not _waiting
+    busy = bool(_inbox or _reads or _writes) and not _idle
     if not busy and now - _last_request > ATTENTIVE:
         interval = REST
     else:
@@ -421,7 +434,8 @@ def serve_in_background(running):
         _last_tick = time.perf_counter()
         _waker.wait(0.5)
         while _work(time.perf_counter() + 1.0) or _writes:
-            pass
+            if _idle:
+                _waker.wait(WAIT)
 
 
 def start():
@@ -439,3 +453,7 @@ def stop():
     """The waker stays: a socket thread may still be about to use it."""
     if bpy.app.timers.is_registered(pump):
         bpy.app.timers.unregister(pump)
+    for queue in (_reads, _writes):
+        for job in [job for job in queue if job is not _current]:
+            queue.remove(job)
+            _give_up(job)

@@ -55,6 +55,7 @@ Outdoors use one `SUN` (`power` 3-5, `size` 1-3 degrees) and `world` with `"sky"
 
 - EEVEE is quick: `samples` 64. For glass, soft shadows between many surfaces and product pictures use `engine: "CYCLES"`, `samples` 128-256.
 - `transparent: true` with .png cuts out the object. `frames: [1, 120]` with .mp4 makes a film.
+- `frames` renders a copy of the scene in a second Blender without a window. One such call is quicker than a `render` for every frame, and cancelling it ends it at once.
 - Washed-out colours come from the view transform. For bright, clean colours:
 
 ```json

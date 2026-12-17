@@ -8,7 +8,7 @@ mod common;
 use common::{Client, read_frame, write_frame};
 use serde_json::{Value, json};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{env, fs, process};
@@ -464,4 +464,317 @@ fn the_example_models_can_be_built() {
             }
         }
     }
+}
+
+/// Steps for a small scene that renders at once.
+fn stage() -> Value {
+    json!([
+        { "op": "box", "name": "Box" },
+        { "op": "camera", "name": "Camera", "location": [4, -4, 3], "look_at": [0, 0, 0] },
+        { "op": "light", "name": "Sun", "type": "SUN" },
+    ])
+}
+
+/// An empty folder for the files of one test.
+fn folder(name: &str) -> PathBuf {
+    let folder = env::temp_dir().join(format!("blender-mcp-{name}-{}", process::id()));
+    fs::remove_dir_all(&folder).ok();
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn render(client: &mut Client, path: &Path, more: Value) {
+    let mut arguments = json!({ "path": path, "resolution": [160, 90], "samples": 4 });
+    let more = more.as_object().unwrap().clone();
+    arguments.as_object_mut().unwrap().extend(more);
+    let result = client.raw("render", arguments);
+    assert_ne!(result["isError"], true, "{result}");
+}
+
+/// Keys of the text that a PNG file carries beside the picture.
+fn png_texts(file: &[u8]) -> Vec<String> {
+    let (mut at, mut found) = (8, Vec::new());
+    while let Some(size) = file.get(at..at + 4) {
+        let size = u32::from_be_bytes(size.try_into().unwrap()) as usize;
+        if [&b"tEXt"[..], b"zTXt", b"iTXt"].contains(&&file[at + 4..at + 8]) {
+            let text = &file[at + 8..at + 8 + size];
+            let key = text.split(|byte| *byte == 0).next().unwrap();
+            found.push(String::from_utf8_lossy(key).into_owned());
+        }
+        at += size + 12;
+    }
+    found
+}
+
+#[test]
+#[ignore = "needs a running Blender"]
+fn renders_tell_nothing_about_the_computer() {
+    let (_turn, mut client) = blender(CODEX);
+    let folder = folder("secret-folder");
+    client.run(stage());
+    let stamps =
+        json!({ "use_stamp_filename": true, "use_stamp_hostname": true, "use_stamp_memory": true });
+    let image = json!({ "file_format": "OPEN_EXR", "color_mode": "RGBA", "color_depth": "32" });
+    client.run(json!([
+        { "op": "set", "path": "scene.render", "props": stamps },
+        { "op": "set", "path": "scene.render.image_settings", "props": image },
+    ]));
+    client.call(
+        "file",
+        json!({ "action": "save", "path": folder.join("scene.blend") }),
+    );
+    render(
+        &mut client,
+        &folder.join("one.png"),
+        json!({ "frame": 7, "transparent": true }),
+    );
+    render(
+        &mut client,
+        &folder.join("many.png"),
+        json!({ "frames": [1, 2] }),
+    );
+    render(
+        &mut client,
+        &folder.join("film.mp4"),
+        json!({ "frames": [1, 2] }),
+    );
+    for name in ["one.png", "many0001.png", "many0002.png", "film.mp4"] {
+        let file = fs::read(folder.join(name)).unwrap();
+        for secret in ["secret-folder", "scene.blend", "blender-mcp-"] {
+            let found = file
+                .windows(secret.len())
+                .any(|part| part == secret.as_bytes());
+            assert!(!found, "{name} holds {secret}");
+        }
+        if name.ends_with(".png") {
+            let texts = png_texts(&file);
+            assert!(texts.contains(&"Camera".to_owned()), "{name}: {texts:?}");
+            for private in ["File", "Hostname", "Memory"] {
+                assert!(
+                    !texts.contains(&private.to_owned()),
+                    "{name} holds {private}"
+                );
+            }
+        }
+    }
+    // The user's settings are as they were.
+    for (name, wanted) in stamps.as_object().unwrap() {
+        assert_eq!(&client.value(&format!("scene.render.{name}")), wanted);
+    }
+    for (name, wanted) in image.as_object().unwrap() {
+        let path = format!("scene.render.image_settings.{name}");
+        assert_eq!(&client.value(&path), wanted, "{path}");
+    }
+    assert_eq!(client.value("scene.frame_current"), 1);
+    assert_eq!(client.value("scene.render.film_transparent"), false);
+    assert_eq!(client.value("scene.render.resolution_x"), 1920);
+    fs::remove_dir_all(&folder).ok();
+}
+
+/// Blender lists a render as running until the mouse moves, and refuses the next one while the
+/// last is closing down.
+#[test]
+#[ignore = "needs a running Blender"]
+fn a_finished_render_is_out_of_the_way() {
+    let (_turn, mut client) = blender(CODEX);
+    let folder = folder("row");
+    client.run(stage());
+    for index in 0..20 {
+        render(&mut client, &folder.join(format!("{index}.png")), json!({}));
+    }
+    client.run(json!([{ "op": "edit", "target": "Box", "move": [0, 0, 1] }]));
+    client.call("replace_file", json!({ "action": "new" }));
+    fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+#[ignore = "needs a running Blender"]
+fn an_animation_can_be_cancelled_and_shows_unsaved_pixels() {
+    let (_turn, mut client) = blender(CODEX);
+    let folder = folder("animation");
+    client.run(stage());
+    let film = folder.join("film.mp4");
+    let arguments = json!({ "path": film, "frames": [1, 5000], "resolution": [160, 90] });
+    let id = client.submit(
+        "tools/call",
+        json!({ "name": "render", "arguments": arguments, "_meta": { "progressToken": 7 } }),
+    );
+    let begun = |message: &Value| message["params"]["progress"].as_f64() > Some(0.0);
+    let progress = client.wait(common::PATIENCE, begun).unwrap();
+    assert_eq!(progress["params"]["total"], 5000);
+    client.notify("notifications/cancelled", json!({ "requestId": id }));
+
+    // A wall with a picture that exists in memory only.
+    client.run(json!([
+        { "op": "call", "path": "data.images.new", "args": ["Red", 8, 8], "as": "image" },
+        { "op": "material", "name": "Wall", "target": "Box" },
+        { "op": "nodes", "tree": "material:Wall", "nodes": {
+            "Picture": { "type": "TexImage", "image": "Red" }, "Glow": { "type": "Emission" } },
+          "links": ["Picture.Color -> Glow.Color", "Glow.Emission -> OutputMaterial.Surface"] },
+        { "op": "edit", "target": "Box", "scale": [50, 50, 0.1], "location": [0, 0, 0] },
+    ]));
+    assert!(!film.exists(), "half a film stays behind");
+    client.call(
+        "python",
+        json!({ "code": "bpy.data.images['Red'].pixels.foreach_set([1.0, 0.0, 0.0, 1.0] * 64)" }),
+    );
+    render(
+        &mut client,
+        &folder.join("red.png"),
+        json!({ "frames": [1, 1] }),
+    );
+    let code = format!(
+        "image = bpy.data.images.load({:?})\nlist(image.pixels)[:3]",
+        folder.join("red0001.png")
+    );
+    let pixel = client.call("python", json!({ "code": code }))["result"].clone();
+    let [red, green, blue] = [0, 1, 2].map(|channel| pixel[channel].as_f64().unwrap());
+    assert!(red > 0.5 && green < 0.3 && blue < 0.3, "{pixel}");
+    fs::remove_dir_all(&folder).ok();
+}
+
+/// Blender goes on with a render that its client has cancelled, and reads the settings meanwhile.
+#[test]
+#[ignore = "needs a running Blender"]
+fn a_cancelled_render_leaves_no_settings_behind() {
+    let (_turn, mut client) = blender(CODEX);
+    let mut other = Client::start(CLAUDE, None);
+    client.run(stage());
+    let settings = [
+        "scene.render.filepath",
+        "scene.render.engine",
+        "scene.render.use_stamp_filename",
+        "scene.frame_current",
+    ];
+    let now = |client: &mut Client| settings.map(|path| client.value(path));
+    let before = now(&mut client);
+    let path = env::temp_dir().join(format!("blender-mcp-cancelled-{}", process::id()));
+    for round in 0..3 {
+        client.run(json!([{ "op": "empty", "name": "Mark" }]));
+        // Long enough for the undo step of the change above.
+        std::thread::sleep(Duration::from_millis(500));
+        let arguments = json!({ "path": path.with_extension(format!("{round}.png")), "engine": "CYCLES",
+            "samples": 2000, "resolution": [640, 360], "frame": 9 });
+        let id = client.submit(
+            "tools/call",
+            json!({ "name": "render", "arguments": arguments }),
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        client.notify("notifications/cancelled", json!({ "requestId": id }));
+        match round {
+            0 => _ = client.call("undo", json!({})),
+            1 => _ = other.run(json!([{ "op": "empty", "name": "Between" }])),
+            _ => _ = client.run(json!([{ "op": "empty", "name": "Between" }])),
+        }
+        let running = json!({ "code": "bpy.app.is_job_running('RENDER')" });
+        while client.call("python", running.clone())["result"] == true {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(now(&mut client), before, "round {round}");
+        client.call("undo", json!({ "others": true }));
+        assert_eq!(now(&mut client), before, "undo in round {round}");
+        fs::remove_file(path.with_extension(format!("{round}.png"))).ok();
+    }
+}
+
+#[test]
+#[ignore = "needs a running Blender"]
+fn curves_have_the_size_that_they_show() {
+    let (_turn, mut client) = blender(CODEX);
+    let square = json!([[-0.05, -0.02], [0.05, -0.02], [0.05, 0.02], [-0.05, 0.02]]);
+    let made = client.run(json!([
+        { "op": "curve", "name": "Plate", "kind": "POLY", "flat": true, "extrude": 0.01, "splines": [square] },
+        { "op": "curve", "name": "Pipe", "kind": "POLY", "points": [[0, 0, 0], [2, 0, 0]], "radius": 0.1,
+          "modifiers": [{ "type": "ARRAY", "count": 2 }] },
+    ]));
+    let scene = client.call("scene", json!({}));
+    for objects in [&made["objects"], &scene["objects"]] {
+        let find = |name: &str| {
+            let mut all = objects.as_array().unwrap().iter();
+            all.find(|object| object["name"] == name).unwrap().clone()
+        };
+        let plate = find("Plate");
+        assert!(
+            same(&plate["min"], &json!([-0.05, -0.02, -0.01])),
+            "{plate}"
+        );
+        assert!(same(&plate["max"], &json!([0.05, 0.02, 0.01])), "{plate}");
+        let pipe = find("Pipe");
+        assert!(same(&pipe["min"], &json!([0, -0.1, -0.1])), "{pipe}");
+        assert!(same(&pipe["max"], &json!([4, 0.1, 0.1])), "{pipe}");
+    }
+}
+
+#[test]
+#[ignore = "needs a running Blender"]
+fn keys_evaluate_the_scene_once_and_later_steps_see_them() {
+    let (_turn, mut client) = blender(CODEX);
+    let count = "bpy.app.driver_namespace['count'] = []\n\
+        bpy.app.handlers.frame_change_post.append(lambda *_: bpy.app.driver_namespace['count'].append(1))";
+    client.call("python", json!({ "code": count }));
+    let slide = |target: &str| {
+        json!({ "op": "keys", "target": target, "property": "location",
+        "interpolation": "LINEAR", "keys": [[1, [0, 0, 0]], [11, [10, 0, 0]]] })
+    };
+    let made = client.run(json!([
+        { "op": "set", "path": "scene.frame_current", "value": 6 },
+        { "op": "empty", "name": "Cart" }, slide("Cart"),
+        { "op": "box", "name": "Load", "location": [5, 0, 1] },
+        { "op": "edit", "target": "Load", "parent": "Cart" },
+        { "op": "empty", "name": "Other" }, slide("Other"),
+        { "op": "light", "name": "Lamp", "type": "POINT" },
+        { "op": "keys", "target": "Lamp", "property": "data.energy", "interpolation": "LINEAR",
+          "keys": [[1, 0], [11, 100]] },
+    ]));
+    let evaluated = json!({ "code": "len(bpy.app.driver_namespace['count'])" });
+    assert_eq!(client.call("python", evaluated)["result"], 1);
+    assert_eq!(client.value("data.lights[\"Lamp\"].energy"), 50.0);
+    let load = made["objects"].as_array().unwrap();
+    let load = load.iter().find(|object| object["name"] == "Load").unwrap();
+    assert!(same(&load["min"], &json!([4.5, -0.5, 0.5])), "{load}");
+}
+
+/// The scene of the film: large enough to crash Blender when renders follow each other carelessly.
+#[test]
+#[ignore = "needs a running Blender"]
+fn the_island_can_be_built_and_rendered() {
+    let (_turn, mut client) = blender(CODEX);
+    let calls: Vec<Value> =
+        serde_json::from_str(include_str!("../docs/examples/island.json")).unwrap();
+    for call in &calls {
+        client.call(
+            "run",
+            json!({ "label": call["label"], "steps": call["steps"] }),
+        );
+    }
+    let scene = client.call("scene", json!({ "type": "MESH", "limit": 1 }));
+    assert_eq!(scene["matching"], 133);
+    let folder = folder("island");
+    let size = json!({ "resolution": [640, 360], "samples": 16, "frame": 345 });
+    for index in 0..5 {
+        render(
+            &mut client,
+            &folder.join(format!("{index}.png")),
+            size.clone(),
+        );
+    }
+    let frames = json!({ "resolution": [640, 360], "samples": 16, "frames": [322, 345] });
+    render(&mut client, &folder.join("film.png"), frames);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 5 + 24);
+    // Both ways show the same.
+    let pixels = |name: &str| {
+        format!(
+            "np.array(bpy.data.images.load({:?}).pixels)",
+            folder.join(name)
+        )
+    };
+    let code = format!(
+        "float(abs({} - {}).max())",
+        pixels("4.png"),
+        pixels("film0345.png")
+    );
+    let difference = client.call("python", json!({ "code": code }))["result"].clone();
+    assert!(difference.as_f64().unwrap() < 0.05, "{difference}");
+    fs::remove_dir_all(&folder).ok();
 }

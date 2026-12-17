@@ -16,7 +16,7 @@ def _object_entry(obj, graph):
     entry = {"name": obj.name, "type": obj.type}
     if obj.parent:
         entry["parent"] = obj.parent.name
-    found = bounds(obj.evaluated_get(graph))
+    found = bounds(obj, graph)
     if found:
         entry["min"], entry["max"] = ([number(part) for part in corner] for corner in found)
     else:

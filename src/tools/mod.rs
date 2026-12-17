@@ -229,7 +229,7 @@ SUBSURF or ShaderNodeTexNoise) all parameters with defaults and choices and an e
         description: "Render the scene camera to a new file and return the path and a small \
 picture of it (content[0]). Blender stays usable meanwhile. engine, samples, resolution, camera, \
 frame and transparent count for this render only. frames [first, last] renders an animation, to \
-.mp4 or to numbered pictures. Without a path the file goes next to the .blend file. Use view for \
+.mp4 or to numbered pictures, in a second Blender without a window. Without a path the file goes next to the .blend file. Use view for \
 quick looks; use this for the result.",
         effect: Effect::Adds,
         input: || {

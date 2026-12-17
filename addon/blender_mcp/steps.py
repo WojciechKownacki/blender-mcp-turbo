@@ -17,13 +17,14 @@ SUMMARISED = 30  # objects whose final size is reported
 
 
 class Run:
-    """What steps share: results by name, the binary body, and the objects they touched."""
+    """What steps share: results by name, the binary body, and what they have changed."""
 
     def __init__(self, job):
         self.job = job
         self.body = job.body
         self.refs = {}
         self.touched = []
+        self.animated = False
 
 
 # --- properties, functions and operators ---------------------------------------------
@@ -276,9 +277,12 @@ def perform(run, entry):
     return result
 
 
-def bounds(obj):
+def bounds(obj, graph):
     """Lowest and highest corner in the world, modifiers included, or None for lights and cameras."""
-    corners = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+    evaluated = obj.evaluated_get(graph)
+    # The evaluated copy of a curve only has the box of its control points, each as a ball of radius 1.
+    box = obj.bound_box if isinstance(obj.data, bpy.types.Curve) else evaluated.bound_box
+    corners = [evaluated.matrix_world @ Vector(corner) for corner in box]
     low = Vector(map(min, zip(*corners)))
     high = Vector(map(max, zip(*corners)))
     return (low, high) if (high - low).length > 0 else None
@@ -289,13 +293,12 @@ def summary(touched):
     graph = bpy.context.evaluated_depsgraph_get()
     out = []
     for obj in touched[:SUMMARISED]:
-        evaluated = obj.evaluated_get(graph)
         entry = {"name": obj.name}
-        found = bounds(evaluated)
+        found = bounds(obj, graph)
         if found:
             entry["min"], entry["max"] = ([number(part) for part in corner] for corner in found)
         else:
-            entry["location"] = [number(part) for part in evaluated.matrix_world.translation]
+            entry["location"] = [number(part) for part in obj.matrix_world.translation]
         out.append(entry)
     if len(touched) > SUMMARISED:
         out.append({"more": len(touched) - SUMMARISED})
@@ -315,27 +318,37 @@ def redraw():
             area.tag_redraw()
 
 
+def _evaluate(context):
+    """Bring the scene up to date, once for all steps: in a large one this costs more than the steps."""
+    if context.animated:  # only a change of the frame makes Blender read the keyframes
+        bpy.context.scene.frame_set(bpy.context.scene.frame_current)
+    bpy.context.view_layer.update()
+    redraw()
+
+
 def run(job):
     entries = job.params.get("steps")
     if not isinstance(entries, list) or not entries:
         raise ToolError("steps must be a list with at least one step")
     context, results, epoch = Run(job), [], jobs.epoch
-    for index, entry in enumerate(entries):
-        if epoch != jobs.epoch:  # everything this run remembers points at freed memory now
-            raise ToolError("undo was used or a file was opened meanwhile; look at the scene first", completed=index)
-        try:
-            results.append(perform(context, entry))
-        except Exception as exc:
-            redraw()
-            expected = isinstance(exc, (ToolError, RuntimeError))
-            message = str(exc) if expected else f"{type(exc).__name__}: {exc}"
-            name = entry.get("op") if isinstance(entry, dict) else None
-            raise ToolError(f"step {index} ({name}): {message}", step=index, completed=index, results=results) from exc
-        job.progress = (index + 1, len(entries))
-        yield
+    try:
+        for index, entry in enumerate(entries):
+            if epoch != jobs.epoch:  # everything this run remembers points at freed memory now
+                message = "undo was used or a file was opened meanwhile; look at the scene first"
+                raise ToolError(message, completed=index)
+            try:
+                results.append(perform(context, entry))
+            except Exception as exc:
+                expected = isinstance(exc, (ToolError, RuntimeError))
+                message = str(exc) if expected else f"{type(exc).__name__}: {exc}"
+                name = entry.get("op") if isinstance(entry, dict) else None
+                message = f"step {index} ({name}): {message}"
+                raise ToolError(message, step=index, completed=index, results=results) from exc
+            job.progress = (index + 1, len(entries))
+            yield
+    finally:  # also when a step fails or the client gives up halfway
+        _evaluate(context)
     if epoch != jobs.epoch:
         return {"results": results, "objects": []}
     touched = list(dict.fromkeys(filter(_alive, context.touched)))
-    bpy.context.view_layer.update()
-    redraw()
     return {"results": results, "objects": summary(touched)}

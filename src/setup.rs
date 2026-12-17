@@ -30,6 +30,8 @@ const ADDON: &[(&str, &[u8])] = addon_files![
     "look.py",
     "meshops.py",
     "objects.py",
+    "render.py",
+    "render_frames.py",
     "scene.py",
     "shading.py",
     "steps.py",

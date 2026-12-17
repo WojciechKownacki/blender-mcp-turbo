@@ -17,6 +17,15 @@ def _curves(owner):
     return channels.fcurves if channels else []
 
 
+def _show(owner, name, curve, frame):
+    """Give an animated property the value it has at this frame, as Blender will when it evaluates the scene."""
+    current = getattr(owner, name)
+    if isinstance(current, (bool, int, float)):
+        setattr(owner, name, type(current)(curve.evaluate(frame)))
+    elif not isinstance(current, (str, set)):
+        current[curve.array_index] = type(current[curve.array_index])(curve.evaluate(frame))
+
+
 def keys(run, keys, property, target=None, bone=None, path=None, interpolation="BEZIER", cyclic=False):
     """Insert [[frame, value], ...] on a property of objects, of a pose bone, or of any path."""
     if (target is None) == (path is None):
@@ -53,6 +62,6 @@ def keys(run, keys, property, target=None, bone=None, path=None, interpolation="
                 if cyclic and not any(item.type == "CYCLES" for item in curve.modifiers):
                     curve.modifiers.new("CYCLES")
                 curve.update()
-    scene = bpy.context.scene
-    scene.frame_set(scene.frame_current)
+                _show(owner, name, curve, bpy.context.scene.frame_current)
+    run.animated = True
     return {"animated": len(owners), "keys": len(keys), "range": [min(k[0] for k in keys), max(k[0] for k in keys)]}

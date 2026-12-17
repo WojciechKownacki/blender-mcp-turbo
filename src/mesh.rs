@@ -171,7 +171,8 @@ struct Skin {
 }
 
 /// Joins rings of `size` points each with quads. A ring whose points all coincide becomes a
-/// single vertex with triangles around it. `across` and `along` give the UV coordinates.
+/// single vertex with triangles around it. `across` and `along` give the UV coordinates; the
+/// part that the mesh covers becomes 0 to 1.
 fn skin(
     points: &[Vec3],
     size: usize,
@@ -206,15 +207,16 @@ fn skin(
         }
     }
 
-    for axis in [&mut across, &mut along] {
+    let columns = if how.around { size } else { size - 1 };
+    let rows = if how.along { rings } else { rings - 1 };
+    for (axis, steps) in [(&mut across, columns), (&mut along, rows)] {
+        axis.truncate(steps + 1);
         let last = axis.last().copied().unwrap_or(0.0);
         if last > 0.0 {
             axis.iter_mut().for_each(|value| *value /= last);
         }
     }
     let uv = |i: usize, j: usize| [across[j] as f32, along[i] as f32];
-    let columns = if how.around { size } else { size - 1 };
-    let rows = if how.along { rings } else { rings - 1 };
     for i in 0..rows {
         let next = (i + 1) % rings;
         for j in 0..columns {
@@ -905,6 +907,33 @@ mod tests {
         let mesh = loft(&sections, true, false, true, 4).unwrap();
         assert_closed(&mesh);
         assert!(volume(&mesh) > 3.0);
+    }
+
+    #[test]
+    fn uvs_fill_the_square_on_open_and_closed_skins() {
+        let line = |z: f64| vec![[0.0, 0.0, z], [1.0, 0.5, z], [2.0, 0.0, z]];
+        let path = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 2.0]];
+        let strip = Sweep {
+            path: &path,
+            section: &[[-0.5, 0.0], [0.5, 0.0]],
+            section_closed: false,
+            closed: false,
+            caps: false,
+            scale: &[1.0; 3],
+            twist: 0.0,
+        };
+        for mesh in [
+            loft(&[line(0.0), line(3.0)], false, false, false, 1).unwrap(),
+            loft(&[line(0.0), line(3.0)], true, false, false, 2).unwrap(),
+            sweep(&strip).unwrap(),
+            lathe(&[[1.0, 0.0], [0.5, 2.0]], 8, 360.0, false, false).unwrap(),
+        ] {
+            for axis in 0..2 {
+                let values = mesh.uvs.iter().map(|uv| uv[axis]);
+                assert_eq!(values.clone().fold(f32::MAX, f32::min), 0.0);
+                assert_eq!(values.fold(f32::MIN, f32::max), 1.0);
+            }
+        }
     }
 
     #[test]
