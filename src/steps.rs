@@ -8,11 +8,12 @@ use crate::blend::{self, Body, Part};
 use crate::expr::Formula;
 use crate::mesh::{self, Mesh, Vec3};
 use serde::Deserialize;
-use serde::de::{Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
+use serde::de::{Deserializer, Error as _, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::str::FromStr;
 
 /// Steps that build a mesh from a description. Their names are also the `op` values.
 const SHAPES: &[&str] = &[
@@ -48,6 +49,177 @@ pub struct Run<'a> {
 /// The add-on takes no more than this in one request; see link.py.
 const MAX_BODY: usize = 1 << 30;
 
+/// Reads a call of plain mesh steps in one pass: the lists of a mesh step go straight into arrays
+/// and the other keys keep their text. None means: `compile` then reads it and says what.
+pub fn fast(arguments: &str) -> Option<(String, Vec<u8>)> {
+    let (name, rest) = key(ws(arguments.strip_prefix('{')?))?;
+    (name == "steps").then_some(())?;
+    let mut text = ws(rest.strip_prefix('[')?);
+    let (mut body, mut out) = (Vec::new(), String::with_capacity(arguments.len() + 64));
+    out.push_str("{\"steps\":[");
+    let mut first = true;
+    loop {
+        if let Some(after) = text.strip_prefix(']') {
+            text = ws(after);
+            break;
+        }
+        out.push_str(if std::mem::take(&mut first) { "" } else { "," });
+        let (step, after) = read_step(text, &mut body)?;
+        out.push_str(&step);
+        text = ws(after);
+        text = text.strip_prefix(',').map_or(text, ws);
+    }
+    ws(text.strip_prefix('}')?).is_empty().then_some(())?;
+    out.push_str("]}");
+    Some((out, body))
+}
+
+/// One step: a mesh step gives its vertices and faces here, every other key keeps its text.
+fn read_step<'a>(text: &'a str, body: &mut Vec<u8>) -> Option<(String, &'a str)> {
+    let whole = ws(text);
+    let mut text = ws(whole.strip_prefix('{')?);
+    let (mut keys, mut lists, mut op) = (BTreeMap::new(), Lists::default(), None);
+    loop {
+        let (name, value) = key(text)?;
+        let value = ws(value);
+        let after = match name {
+            "op" => {
+                let (token, rest) = skip(value)?;
+                op = Some(serde_json::from_str::<Cow<str>>(token).ok()?);
+                rest
+            }
+            "vertices" => points(value, &mut lists.vertices)?,
+            "faces" => faces(value, &mut lists.faces)?,
+            "uvs" => points(value, &mut lists.uvs)?,
+            _ => {
+                let (token, rest) = skip(value)?;
+                let value: &'a RawValue = serde_json::from_str(token).ok()?;
+                keys.insert(Cow::Borrowed(name), value);
+                rest
+            }
+        };
+        text = ws(after);
+        if let Some(after) = text.strip_prefix(',') {
+            text = ws(after);
+            continue;
+        }
+        text = ws(text.strip_prefix('}')?);
+        break;
+    }
+    let op = op?;
+    if op != "mesh" {
+        // A shape is built by `compile`; a step that is not a shape goes as it came.
+        let step = whole[..whole.len() - text.len()].to_owned();
+        return (!SHAPES.contains(&op.as_ref())).then_some((step, text));
+    }
+    let mut args = Args { keys, lists };
+    let step = mesh_step("mesh", &mut args, body).ok()?;
+    Some((step, text))
+}
+
+/// The text without the white space in front of it.
+fn ws(text: &str) -> &str {
+    text.trim_start_matches([' ', '\t', '\n', '\r'])
+}
+
+/// A key of an object, and the text after its colon.
+fn key(text: &str) -> Option<(&str, &str)> {
+    let text = ws(text.strip_prefix('"')?);
+    let end = text.find('"')?;
+    let rest = ws(&text[end + 1..]);
+    (!text[..end].contains('\\')).then_some((&text[..end], ws(rest.strip_prefix(':')?)))
+}
+
+/// The value that starts here and the text after it: brackets are counted, strings read whole.
+fn skip(text: &str) -> Option<(&str, &str)> {
+    let bytes = text.as_bytes();
+    if !matches!(bytes.first()?, b'"' | b'{' | b'[') {
+        let end = text.find([',', '}', ']', ' ', '\t', '\n', '\r'])?;
+        return Some((&text[..end], &text[end..]));
+    }
+    let (mut at, mut depth, mut quoted) = (0, 0, false);
+    loop {
+        let byte = *bytes.get(at)?;
+        at += 1;
+        match (byte, quoted) {
+            (b'\\', true) => at += 1,
+            (b'"', _) => quoted = !quoted,
+            (b'{' | b'[', false) => depth += 1,
+            (b'}' | b']', false) => depth -= 1,
+            _ => continue,
+        }
+        if !quoted && depth == 0 && matches!(byte, b'"' | b'}' | b']') {
+            return Some((&text[..at], &text[at..]));
+        }
+    }
+}
+
+/// One number at the start of the text, and the text after it.
+fn number<T: FromStr>(text: &str) -> Option<(T, &str)> {
+    let bytes = text.as_bytes();
+    let mut end = 0;
+    while matches!(
+        bytes.get(end),
+        Some(b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+    ) {
+        end += 1;
+    }
+    Some((text[..end].parse().ok()?, &text[end..]))
+}
+
+/// The points of a list: `[[x, y, z], ...]` or one flat list of numbers.
+fn points<'a, const N: usize, T: FromPoint<N>>(
+    text: &'a str,
+    into: &mut Option<Points<N, T>>,
+) -> Option<&'a str> {
+    let mut text = ws(text.strip_prefix('[')?);
+    let mut points = Vec::new();
+    // A flat list of numbers is read N at a time, a list of points one point at a time.
+    let flat = !text.starts_with('[');
+    let (mut partial, mut filled) = ([0.0; N], 0);
+    while !text.starts_with(']') {
+        if !flat && filled == 0 {
+            text = ws(text.strip_prefix('[')?);
+        }
+        let (value, rest) = number::<f64>(text)?;
+        partial[filled] = value;
+        filled += 1;
+        text = ws(rest);
+        if filled == N {
+            points.push(T::from_point(partial));
+            filled = 0;
+            if !flat {
+                text = ws(text.strip_prefix(']')?);
+            }
+        }
+        text = text.strip_prefix(',').map_or(text, ws);
+    }
+    (filled == 0).then_some(())?;
+    *into = Some(Points(points));
+    Some(ws(&text[1..]))
+}
+
+/// Faces as the flat list of their corners and where each one starts.
+fn faces<'a>(text: &'a str, into: &mut Option<Faces>) -> Option<&'a str> {
+    ws(text).starts_with("[[").then_some(())?; // no faces, or no lists of them: `compile` reads it
+    let mut text = ws(text.strip_prefix('[')?);
+    let mut faces = Faces::default();
+    while !text.starts_with(']') {
+        text = ws(text.strip_prefix('[')?);
+        faces.starts.push(faces.corners.len() as i32);
+        while !text.starts_with(']') {
+            let (corner, rest) = number::<i32>(text)?;
+            faces.corners.push(corner);
+            text = ws(rest);
+            text = text.strip_prefix(',').map_or(text, ws);
+        }
+        text = ws(&text[1..]);
+        text = text.strip_prefix(',').map_or(text, ws);
+    }
+    *into = Some(faces);
+    Some(ws(&text[1..]))
+}
+
 /// Parameters and body of the request to the add-on.
 pub fn compile(arguments: &str) -> Result<(String, Vec<u8>), String> {
     let run: Run = serde_json::from_str(arguments).map_err(|error| error.to_string())?;
@@ -78,16 +250,9 @@ pub fn compile(arguments: &str) -> Result<(String, Vec<u8>), String> {
 }
 
 fn compile_step<'a>(step: &'a str, body: &mut Vec<u8>) -> Result<Cow<'a, str>, String> {
-    // A mesh step of the usual shape is read once, its lists straight into arrays. What that does
-    // not accept is read again key by key, which finds out what is wrong with it.
-    let Read { keys, lists } = match serde_json::from_str::<Read>(step) {
-        Ok(read) => read,
-        Err(_) => Read {
-            keys: serde_json::from_str(step)
-                .map_err(|_| "a step must be an object like {\"op\":\"box\", ...}".to_owned())?,
-            lists: Lists::default(),
-        },
-    };
+    // The keys keep their text; `fast` has already read the lists of a plain mesh step.
+    let keys: BTreeMap<Cow<'a, str>, &'a RawValue> = serde_json::from_str(step)
+        .map_err(|_| "a step must be an object like {\"op\":\"box\", ...}".to_owned())?;
     let op: Cow<str> = keys
         .get("op")
         .and_then(|value| serde_json::from_str(value.get()).ok())
@@ -95,16 +260,25 @@ fn compile_step<'a>(step: &'a str, body: &mut Vec<u8>) -> Result<Cow<'a, str>, S
     let Some(shape) = SHAPES.iter().find(|shape| **shape == op) else {
         return Ok(Cow::Borrowed(step));
     };
-    let mut args = Args { keys, lists };
+    let mut args = Args {
+        keys,
+        lists: Lists::default(),
+    };
     args.keys.remove("op");
-    let mesh = build(shape, &mut args).map_err(|problem| format!("{shape}: {problem}"))?;
+    let out = mesh_step(shape, &mut args, body).map_err(|p| format!("{shape}: {p}"))?;
+    Ok(Cow::Owned(out))
+}
+
+/// The finished step of a mesh: its data packed into the body, its other keys after it.
+fn mesh_step(shape: &str, args: &mut Args, body: &mut Vec<u8>) -> Result<String, String> {
+    let mesh = build(shape, args)?;
     let mut out = format!("{{\"op\":\"mesh\",\"shape\":\"{shape}\",\"data\":");
     out.push_str(&pack(&mesh, body));
-    for (key, value) in args.keys {
+    for (key, value) in &args.keys {
         out.push_str(&format!(",\"{key}\":{}", value.get()));
     }
     out.push('}');
-    Ok(Cow::Owned(out))
+    Ok(out)
 }
 
 /// Appends the arrays to the body and describes where they are.
@@ -133,55 +307,13 @@ fn pack(mesh: &Mesh, body: &mut Vec<u8>) -> String {
     .to_string()
 }
 
-/// The lists of a `mesh` step that were read on the way, because "op" came before them.
+/// The lists of a mesh step that `fast` read on its way.
 #[derive(Default)]
 struct Lists {
     vertices: Option<Points<3, [f32; 3]>>,
     faces: Option<Faces>,
     edges: Option<Vec<[i32; 2]>>,
     uvs: Option<Points<2, [f32; 2]>>,
-}
-
-/// The keys of a step, with the big lists of a `mesh` step already turned into numbers.
-struct Read<'a> {
-    keys: BTreeMap<Cow<'a, str>, &'a RawValue>,
-    lists: Lists,
-}
-
-impl<'de> Deserialize<'de> for Read<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Keys;
-        impl<'de> Visitor<'de> for Keys {
-            type Value = Read<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a step")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Read<'de>, A::Error> {
-                let mut read = Read {
-                    keys: BTreeMap::new(),
-                    lists: Lists::default(),
-                };
-                let mut mesh = false;
-                while let Some(key) = map.next_key::<Cow<str>>()? {
-                    match &*key {
-                        "vertices" if mesh => read.lists.vertices = Some(map.next_value()?),
-                        "faces" if mesh => read.lists.faces = Some(map.next_value()?),
-                        "edges" if mesh => read.lists.edges = Some(map.next_value()?),
-                        "uvs" if mesh => read.lists.uvs = Some(map.next_value()?),
-                        _ => {
-                            let value: &RawValue = map.next_value()?;
-                            if key == "op" {
-                                mesh = value.get() == "\"mesh\"";
-                            }
-                            read.keys.insert(key, value);
-                        }
-                    }
-                }
-                Ok(read)
-            }
-        }
-        deserializer.deserialize_map(Keys)
-    }
 }
 
 struct Args<'a> {
@@ -783,6 +915,31 @@ mod tests {
         let (params, body) = compile(&json!({ "steps": [step] }).to_string())?;
         let params: Value = serde_json::from_str(&params).unwrap();
         Ok((params["steps"][0].clone(), body))
+    }
+
+    #[test]
+    fn the_fast_reading_matches_compile() {
+        let same = |text: &str| assert_eq!(fast(text), Some(compile(text).unwrap()), "{text}");
+        same(r#"{"steps":[{"op":"mesh","vertices":[0,0,0,1,0,0,0,1,0],"faces":[[0,1,2]]}]}"#);
+        same(
+            r#"{"steps":[{"op":"mesh","name":"a \"b\"","vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,2]],"edges":[[0,2]],"uvs":[[0,0],[1,0],[0,1]],"smooth":30}]}"#,
+        );
+        same(
+            r#"{"steps":[{"op":"mesh","uvs":[[0,0],[1,0],[0,1]],"vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,2]]}]}"#,
+        );
+        same(r#"{"steps":[{"op":"edit",  "target":"Cube"}]}"#);
+        same(
+            r#"{"steps":[{"op":"mesh","faces":[[0,1,2],[1,3,2]],"vertices":[[0,0,0],[1,0,0],[0,1,0],[1,1,0]],"name":"a \"b\""},{"op":"view"}]}"#,
+        );
+        for bad in [
+            r#"{"steps":[{"op":"mesh","vertices":[0,0,0,1]}]}"#,
+            r#"{"steps":[{"op":"mesh","sizes":1}]}"#,
+            r#"{"steps":[{"op":"box"}]}"#,
+            r#"{"steps":[{"op":"mesh","vertices":[[]],"faces":[[0,1,2]]}]}"#,
+            r#"{"steps":[{"op":"mesh","vertices":[[0,0,0]],"faces":[[0,1,3]]}]}"#,
+        ] {
+            assert_eq!(fast(bad), None, "{bad}");
+        }
     }
 
     #[test]

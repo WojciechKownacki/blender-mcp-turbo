@@ -211,7 +211,7 @@ fn check_meshes(data: &str, body: &[u8]) -> Result<String, String> {
 pub fn dispatch(call: Call, tool: &'static str, arguments: &str) {
     // Mistakes in the geometry show up whether or not Blender runs.
     let payload = match tool {
-        "run" => steps::compile(arguments),
+        "run" => steps::fast(arguments).map_or_else(|| steps::compile(arguments), Ok),
         _ => Ok((arguments.to_owned(), Vec::new())),
     };
     let payload = match payload {
