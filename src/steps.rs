@@ -8,7 +8,7 @@ use crate::blend::{self, Body, Part};
 use crate::expr::Formula;
 use crate::mesh::{self, Mesh, Vec3};
 use serde::Deserialize;
-use serde::de::{Deserializer, Error as _, SeqAccess, Visitor};
+use serde::de::{Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -78,8 +78,16 @@ pub fn compile(arguments: &str) -> Result<(String, Vec<u8>), String> {
 }
 
 fn compile_step<'a>(step: &'a str, body: &mut Vec<u8>) -> Result<Cow<'a, str>, String> {
-    let keys: BTreeMap<Cow<str>, &RawValue> = serde_json::from_str(step)
-        .map_err(|_| "a step must be an object like {\"op\":\"box\", ...}".to_owned())?;
+    // A mesh step of the usual shape is read once, its lists straight into arrays. What that does
+    // not accept is read again key by key, which finds out what is wrong with it.
+    let Read { keys, lists } = match serde_json::from_str::<Read>(step) {
+        Ok(read) => read,
+        Err(_) => Read {
+            keys: serde_json::from_str(step)
+                .map_err(|_| "a step must be an object like {\"op\":\"box\", ...}".to_owned())?,
+            lists: Lists::default(),
+        },
+    };
     let op: Cow<str> = keys
         .get("op")
         .and_then(|value| serde_json::from_str(value.get()).ok())
@@ -87,7 +95,7 @@ fn compile_step<'a>(step: &'a str, body: &mut Vec<u8>) -> Result<Cow<'a, str>, S
     let Some(shape) = SHAPES.iter().find(|shape| **shape == op) else {
         return Ok(Cow::Borrowed(step));
     };
-    let mut args = Args { keys };
+    let mut args = Args { keys, lists };
     args.keys.remove("op");
     let mesh = build(shape, &mut args).map_err(|problem| format!("{shape}: {problem}"))?;
     let mut out = format!("{{\"op\":\"mesh\",\"shape\":\"{shape}\",\"data\":");
@@ -125,8 +133,60 @@ fn pack(mesh: &Mesh, body: &mut Vec<u8>) -> String {
     .to_string()
 }
 
+/// The lists of a `mesh` step that were read on the way, because "op" came before them.
+#[derive(Default)]
+struct Lists {
+    vertices: Option<Points<3, [f32; 3]>>,
+    faces: Option<Faces>,
+    edges: Option<Vec<[i32; 2]>>,
+    uvs: Option<Points<2, [f32; 2]>>,
+}
+
+/// The keys of a step, with the big lists of a `mesh` step already turned into numbers.
+struct Read<'a> {
+    keys: BTreeMap<Cow<'a, str>, &'a RawValue>,
+    lists: Lists,
+}
+
+impl<'de> Deserialize<'de> for Read<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Keys;
+        impl<'de> Visitor<'de> for Keys {
+            type Value = Read<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a step")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Read<'de>, A::Error> {
+                let mut read = Read {
+                    keys: BTreeMap::new(),
+                    lists: Lists::default(),
+                };
+                let mut mesh = false;
+                while let Some(key) = map.next_key::<Cow<str>>()? {
+                    match &*key {
+                        "vertices" if mesh => read.lists.vertices = Some(map.next_value()?),
+                        "faces" if mesh => read.lists.faces = Some(map.next_value()?),
+                        "edges" if mesh => read.lists.edges = Some(map.next_value()?),
+                        "uvs" if mesh => read.lists.uvs = Some(map.next_value()?),
+                        _ => {
+                            let value: &RawValue = map.next_value()?;
+                            if key == "op" {
+                                mesh = value.get() == "\"mesh\"";
+                            }
+                            read.keys.insert(key, value);
+                        }
+                    }
+                }
+                Ok(read)
+            }
+        }
+        deserializer.deserialize_map(Keys)
+    }
+}
+
 struct Args<'a> {
     keys: BTreeMap<Cow<'a, str>, &'a RawValue>,
+    lists: Lists,
 }
 
 impl<'a> Args<'a> {
@@ -345,10 +405,22 @@ fn build(shape: &str, args: &mut Args) -> Result<Mesh, String> {
             })
         }
         "mesh" => {
-            let Points(vertices) = args.required("vertices")?;
-            let Faces { corners, starts } = args.get("faces", Faces::default())?;
-            let edges = args.get("edges", Vec::new())?;
-            let Points(uvs) = args.get("uvs", Points(Vec::new()))?;
+            let Points(vertices) = match args.lists.vertices.take() {
+                Some(vertices) => vertices,
+                None => args.required("vertices")?,
+            };
+            let Faces { corners, starts } = match args.lists.faces.take() {
+                Some(faces) => faces,
+                None => args.get("faces", Faces::default())?,
+            };
+            let edges = match args.lists.edges.take() {
+                Some(edges) => edges,
+                None => args.get("edges", Vec::new())?,
+            };
+            let Points(uvs) = match args.lists.uvs.take() {
+                Some(uvs) => uvs,
+                None => args.get("uvs", Points(Vec::new()))?,
+            };
             args.finish("vertices, faces, edges, uvs")?;
             let uvs = match uvs.len() {
                 0 => uvs,

@@ -6,6 +6,7 @@
 
 use crate::expr::Formula;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::num::NonZero;
 use std::thread;
 
@@ -13,6 +14,25 @@ pub type Vec3 = [f64; 3];
 
 /// Blender can hold more, but a request this large is a mistake in a formula or a count.
 const MAX_VERTICES: usize = 16_000_000;
+
+/// A hasher for the keys of the face check: they are a few small numbers, and SipHash costs more
+/// than the rest of the check.
+#[derive(Default)]
+struct Quick(u64);
+
+impl Hasher for Quick {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
 
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct Mesh {
@@ -104,7 +124,10 @@ impl Mesh {
                 ));
             }
         }
-        let mut seen: HashMap<Vec<i32>, usize> = HashMap::with_capacity(self.starts.len());
+        // Triangles and quads, nearly all faces, are kept as four numbers on the stack.
+        let mut small: HashMap<[i32; 4], usize, BuildHasherDefault<Quick>> =
+            HashMap::with_capacity_and_hasher(self.starts.len(), BuildHasherDefault::default());
+        let mut large: HashMap<Vec<i32>, usize> = HashMap::new();
         for face in 0..self.starts.len() {
             let corners = &self.corners[self.face_range(face)];
             if corners.len() < 3 {
@@ -115,12 +138,23 @@ impl Mesh {
                     "face {face} uses vertex {bad}, but there are only {count}, counted from 0"
                 ));
             }
-            let mut sorted = corners.to_vec();
-            sorted.sort_unstable();
-            if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
-                return Err(format!("face {face} {corners:?} uses a vertex twice"));
-            }
-            if let Some(first) = seen.insert(sorted, face) {
+            let mut key = [-1; 4];
+            let first = if corners.len() <= 4 {
+                key[..corners.len()].copy_from_slice(corners);
+                key.sort_unstable();
+                if key.windows(2).any(|pair| pair[0] >= 0 && pair[0] == pair[1]) {
+                    return Err(format!("face {face} {corners:?} uses a vertex twice"));
+                }
+                small.insert(key, face)
+            } else {
+                let mut sorted = corners.to_vec();
+                sorted.sort_unstable();
+                if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+                    return Err(format!("face {face} {corners:?} uses a vertex twice"));
+                }
+                large.insert(sorted, face)
+            };
+            if let Some(first) = first {
                 return Err(format!("faces {first} and {face} have the same vertices"));
             }
         }
