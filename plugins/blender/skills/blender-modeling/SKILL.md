@@ -28,7 +28,7 @@ If the scene is not empty, call `scene` first and leave alone what the user made
 | Anything with a formula, ground | `surface`, `terrain` |
 | Many copies | `location` with a list, `copy`, an ARRAY modifier, or `scatter` |
 
-Details and worked examples: `references/shapes.md`. Changing existing meshes: `references/editing.md`. Working from a picture: `references/from-a-picture.md`.
+Details and worked examples: `references/shapes.md`. Changing existing meshes: `references/editing.md`. Sculpting, masks and levels of detail: `references/sculpting.md`. Working from a picture: `references/from-a-picture.md`.
 
 ## What makes a model look good
 

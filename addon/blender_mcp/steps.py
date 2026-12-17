@@ -6,6 +6,7 @@ import os
 import re
 
 import bpy
+from bpy_extras import view3d_utils
 from mathutils import Vector
 
 from . import animate, jobs, meshops, objects, shading, values
@@ -136,6 +137,37 @@ def run_in_editor(kind, function):
             area.ui_type = before
 
 
+def _full_stroke(arguments):
+    """The strokes of brush operators need where the mouse was; here a point may be just a `location`.
+
+    The screen position is computed from the 3D viewport that the operator runs in. The other values
+    that Blender asks for get the ones that a plain stroke has.
+    """
+    stroke = arguments.get("stroke")
+    if not isinstance(stroke, list):
+        return arguments
+    space, region = bpy.context.space_data, bpy.context.region
+    out = []
+    for index, point in enumerate(stroke):
+        if not isinstance(point, dict):
+            out.append(point)
+            continue
+        point = dict(point)
+        if "mouse" not in point:
+            if "location" not in point or getattr(space, "type", None) != "VIEW_3D":
+                raise ToolError(
+                    f"stroke point {index} needs a 'mouse' position, or a 'location' and an open 3D viewport"
+                )
+            spot = view3d_utils.location_3d_to_region_2d(region, space.region_3d, Vector(point["location"]))
+            if spot is None:
+                raise ToolError(f"stroke point {index} lies behind the viewer")
+            point["mouse"] = [spot.x, spot.y]
+        defaults = {"name": "", "pressure": 1.0, "size": 50.0, "x_tilt": 0.0, "y_tilt": 0.0, "time": index * 0.02}
+        point = {**defaults, "mouse_event": point["mouse"], "is_start": index == 0, **point}
+        out.append(point)
+    return {**arguments, "stroke": out}
+
+
 @step
 def op(run, id, args=None, target=None, active=None, mode=None, elements=None, editor=None):
     """Run any operator. It may first select objects, switch the mode and select mesh elements."""
@@ -184,7 +216,7 @@ def op(run, id, args=None, target=None, active=None, mode=None, elements=None, e
         if elements is not None:
             _select_elements(elements)
         kind = editor or EDITORS.get(category, "VIEW_3D")
-        status = run_in_editor(kind, lambda: operator("EXEC_DEFAULT", **arguments))
+        status = run_in_editor(kind, lambda: operator("EXEC_DEFAULT", **_full_stroke(arguments)))
     except ToolError as exc:
         problem = str(exc)
     except RuntimeError as exc:

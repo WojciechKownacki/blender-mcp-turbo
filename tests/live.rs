@@ -612,6 +612,69 @@ fn a_long_list_says_how_to_get_the_next_page() {
     );
 }
 
+/// How many vertices of the mesh are no longer on the unit sphere, and how much of it is masked.
+const SCULPTED: &str = "import numpy as np\n\
+    mesh = bpy.data.objects['Clay'].data\n\
+    points = np.empty(len(mesh.vertices) * 3, np.float32)\n\
+    mesh.attributes['position'].data.foreach_get('vector', points)\n\
+    moved = int((abs(np.linalg.norm(points.reshape(-1, 3), axis=1) - 1) > 1e-4).sum())\n\
+    mask = mesh.attributes.get('.sculpt_mask')\n\
+    result = [moved, None if mask is None else sum(item.value for item in mask.data) / len(mask.data)]";
+
+/// A brush stroke that is given by locations, a mask and a modifier with levels all work through the
+/// bridge, and each leaves its mark on the mesh.
+#[test]
+#[ignore = "needs a running Blender"]
+fn a_mesh_can_be_sculpted_with_a_brush_a_mask_and_levels() {
+    let (_turn, mut client) = blender(CLAUDE);
+    let points: Vec<Value> = [
+        [0.61, -0.68, 0.41],
+        [0.72, -0.53, 0.44],
+        [0.82, -0.36, 0.45],
+    ]
+    .iter()
+    .map(|place| json!({ "location": place, "size": 100 }))
+    .collect();
+    client.run(json!([
+        { "op": "sphere", "name": "Clay", "radius": 1, "quads": 24, "smooth": true },
+        { "op": "op", "id": "brush.asset_activate", "target": "Clay", "mode": "SCULPT",
+          "args": { "asset_library_type": "ESSENTIALS",
+            "relative_asset_identifier": "brushes/essentials_brushes-mesh_sculpt.blend/Brush/Draw" } },
+    ]));
+    let before = client.call("python", json!({ "code": SCULPTED }))["result"].clone();
+    assert_eq!(before[0], 0);
+    client.run(
+        json!([{ "op": "op", "id": "sculpt.brush_stroke", "target": "Clay", "mode": "SCULPT",
+        "args": { "mode": "NORMAL", "stroke": points } }]),
+    );
+    let drawn = client.call("python", json!({ "code": SCULPTED }))["result"].clone();
+    assert!(drawn[0].as_u64().unwrap() > 100, "{drawn}");
+
+    client.run(
+        json!([{ "op": "op", "id": "paint.mask_flood_fill", "target": "Clay", "mode": "SCULPT",
+        "args": { "mode": "VALUE", "value": 0.5 } }]),
+    );
+    let masked = client.call("python", json!({ "code": SCULPTED }))["result"].clone();
+    assert!((masked[1].as_f64().unwrap() - 0.5).abs() < 1e-3, "{masked}");
+
+    let level = json!({ "op": "op", "id": "object.multires_subdivide", "target": "Clay",
+        "mode": "OBJECT", "args": { "modifier": "Multires", "mode": "CATMULL_CLARK" } });
+    client.run(json!([{ "op": "modifier", "target": "Clay", "type": "MULTIRES" }, level, level]));
+    assert_eq!(
+        client.value("data.objects[\"Clay\"].modifiers[\"Multires\"].total_levels"),
+        2
+    );
+
+    // A point that cannot be placed is refused with the reason.
+    let wrong = json!([{ "op": "op", "id": "sculpt.brush_stroke", "target": "Clay", "mode": "SCULPT",
+        "args": { "stroke": [{ "size": 10 }] } }]);
+    assert!(
+        client
+            .fail("run", json!({ "steps": wrong }))
+            .contains("needs a 'mouse' position")
+    );
+}
+
 #[test]
 #[ignore = "needs a running Blender"]
 fn a_million_vertices_pass_at_once() {
