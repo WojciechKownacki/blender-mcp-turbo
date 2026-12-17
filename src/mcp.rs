@@ -139,6 +139,19 @@ pub struct Server {
     pub state: calls::State,
 }
 
+/// The notice of progress. A total of 0 means that nobody knows it, as in a long picture whose
+/// render says only how many seconds it has been running; the notice then has none.
+fn progress_message(token: &str, done: u64, total: u64) -> String {
+    let total = if total > 0 {
+        format!(r#","total":{total}"#)
+    } else {
+        String::new()
+    };
+    format!(
+        r#"{{"jsonrpc":"2.0","method":"notifications/progress","params":{{"progressToken":{token},"progress":{done}{total}}}}}"#
+    )
+}
+
 /// One tools/call, from its arrival to its single answer.
 pub struct Call {
     pub server: Arc<Server>,
@@ -154,9 +167,7 @@ impl Call {
     pub fn reporter(&self) -> Option<Box<dyn Fn(u64, u64) + Send>> {
         let (server, token) = (Arc::clone(&self.server), self.progress.clone()?);
         Some(Box::new(move |done, total| {
-            server.write(&format!(
-                r#"{{"jsonrpc":"2.0","method":"notifications/progress","params":{{"progressToken":{token},"progress":{done},"total":{total}}}}}"#
-            ));
+            server.write(&progress_message(&token, done, total));
         }))
     }
 
@@ -392,6 +403,16 @@ fn server_info() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_without_a_total_names_none() {
+        let known: Value = serde_json::from_str(&progress_message("7", 3, 10)).unwrap();
+        assert_eq!(known["params"]["total"], 10);
+        let unknown: Value = serde_json::from_str(&progress_message("\"a\"", 95, 0)).unwrap();
+        assert_eq!(unknown["params"]["progress"], 95);
+        assert!(unknown["params"]["total"].is_null());
+        assert_eq!(unknown["params"]["progressToken"], "a");
+    }
 
     #[derive(Clone, Default)]
     struct Shared(Arc<Mutex<Vec<u8>>>);

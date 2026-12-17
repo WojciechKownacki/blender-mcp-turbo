@@ -167,7 +167,7 @@ def render(job):
     _tidy()
     if frames:
         return (yield from _animation(job, path, frames))
-    yield from _picture(params, path)
+    yield from _picture(job, params, path)
     if not os.path.exists(path):
         raise ToolError(f"Blender reported success but wrote nothing to {path}")
     tile, picture = _preview(path)
@@ -218,9 +218,13 @@ def _start():
         raise ToolError("Blender refused to render")
 
 
-def _picture(params, path):
-    """Render the current frame, or another, while the window stays usable."""
-    borrowed, ending = _Borrowed(params, path, None), _Ending()
+def _picture(job, params, path):
+    """Render the current frame, or another, while the window stays usable.
+
+    Blender does not say how far a picture is. The client hears how many seconds it has run (a total
+    of 0), which keeps a client that waits only while it hears something from giving up on a long one.
+    """
+    borrowed, ending, began = _Borrowed(params, path, None), _Ending(), time.perf_counter()
 
     def finish():
         ending.close()
@@ -231,6 +235,7 @@ def _picture(params, path):
         # The handlers are called while the render still frees its part of the graphics card.
         # Drawing or rendering again before its job has ended makes Blender crash.
         while not ending.done or bpy.app.is_job_running("RENDER"):
+            job.progress = (int(time.perf_counter() - began), 0)
             yield jobs.WAITING
     except GeneratorExit:
         jobs.unsettled.append(finish)
