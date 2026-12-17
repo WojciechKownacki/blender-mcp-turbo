@@ -78,7 +78,7 @@ Krótsze polecenia to także mniej tokenów do napisania i przeczytania:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bars-tokens-dark.svg">
-  <img src="docs/images/bars-tokens-light.svg" width="100%" alt="Co pisze AI dla czterech modeli: 35,8 kB wobec 50,9 kB. Waga obrazu: 60 kB, 587 kB, 398 kB. Lista narzędzi: 16,4 kB, 19,8 kB, 31 kB">
+  <img src="docs/images/bars-tokens-light.svg" width="100%" alt="Co pisze AI dla czterech modeli: 35,8 kB wobec 50,9 kB. Waga obrazu: 60 kB, 587 kB, 398 kB. Lista narzędzi: 17,6 kB, 19,8 kB, 31 kB">
 </picture>
 
 **W czym inni są lepsi.** mcp-for-blender buduje domek o 3 ms, a skrzynię o 12 ms szybciej i krócej odpowiada: nasza odpowiedź podaje wymiary każdej części, od 3 do 7 kB na model zamiast 0,2 kB. Ma też biblioteki gotowych zasobów i generatory modeli AI, których ta wtyczka nie ma.

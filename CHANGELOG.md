@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.2
+
+- New tool `bake`: cloth, soft bodies and particle emitters are baked in a second Blender without a window, and the scene reads the result back as external caches. The window of Blender stays usable meanwhile (in a test with 22,801 cloth vertices and 150 frames the window stopped for 20.4 s when baked in place and for 0.16 s with `bake`). Rigid bodies still bake in the window, because Blender 5.3 crashes when their cache is moved to disk.
+- A picture that takes minutes now sends a progress notice about every second (the seconds it has run, without a total), so that a client does not take a long render for silence.
+- The window stops for less time during a long request: work goes in slices of 3 ms, and the scene is evaluated in a slice of its own at the end.
+- A request with a whole mesh in it is read in one pass instead of two; the server needs about a sixth less time for one million vertices.
+- `docs/rust-and-python.md` says what runs in Rust and what in Python, with the measured gain of each move.
+- The tool list is 17.6 kB (it was 16.4 kB) because of `bake`.
+
 ## 1.0.1
 
 Fixes found by three independent testers of 1.0.0.
