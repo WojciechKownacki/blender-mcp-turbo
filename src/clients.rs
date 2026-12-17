@@ -156,6 +156,10 @@ mod tests {
         assert!(starts_this_program(
             "{\n  \"transport\": {\n    \"command\": \"/opt/blender-mcp\"\n  }\n}"
         ));
+        // As `claude mcp get` prints what the README of version 0.2 told people to register.
+        assert!(starts_this_program(
+            "blender:\n  Scope: User config (available in all your projects)\n  Status: \u{2713} Connected\n  Type: stdio\n  Command: C:\\tools\\blender-mcp\\target\\release\\blender-mcp.exe\n  Args:\n  Environment:\n    BLENDER_MCP_TOKEN=abc\n"
+        ));
         assert!(!starts_this_program(
             "blender:\n  Command: uvx\n  Args: other-mcp\n"
         ));
