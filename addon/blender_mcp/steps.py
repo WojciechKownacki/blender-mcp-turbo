@@ -449,6 +449,7 @@ def run(job):
     if not isinstance(entries, list) or not entries:
         raise ToolError("steps must be a list with at least one step")
     context, results, epoch = Run(job), [], jobs.epoch
+    evaluated = False
     try:
         for index, entry in enumerate(entries):
             if epoch != jobs.epoch:  # everything this run remembers points at freed memory now
@@ -464,8 +465,15 @@ def run(job):
                 raise ToolError(message, step=index, completed=index, results=results) from exc
             job.progress = (index + 1, len(entries))
             yield
-    finally:  # also when a step fails or the client gives up halfway
+        # Blender evaluates what the last steps made as soon as it gets control, and that is the
+        # one long wait of a big request. Here it is not made longer by steps that run right before it.
+        yield
         _evaluate(context)
+        evaluated = True
+        yield
+    finally:  # also when a step fails or the client gives up halfway
+        if not evaluated:
+            _evaluate(context)
     if epoch != jobs.epoch:
         return {"results": results, "objects": []}
     touched = list(dict.fromkeys(filter(_alive, context.touched)))

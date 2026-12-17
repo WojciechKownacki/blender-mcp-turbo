@@ -21,7 +21,7 @@ from . import waker
 
 WAIT = 0.005  # longest wait in one tick; Blender would have slept as long
 LINGER = 0.002  # after serving a request, wait this long for the next one before redrawing
-SLICE = (0.004, 0.05)  # shortest and longest time one tick may work before Blender redraws
+SLICE = (0.003, 0.003)  # shortest and longest time one tick may work before Blender redraws
 ATTENTIVE = 600.0  # seconds after the last request during which the pump waits for the next
 REST = 0.05  # timer interval with a client that has been silent for longer than that
 EMPTY = 0.2  # timer interval without any client
