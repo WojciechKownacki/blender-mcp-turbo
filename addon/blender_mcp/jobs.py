@@ -34,6 +34,10 @@ WAITING = object()  # a handler yields this when it waits for Blender, for a ren
 READS = {}  # method -> handler(job)
 WRITES = {}
 UNDOABLE = {"run", "python", "file"}  # the writing methods that change the scene
+DRAWING = {
+    "view",
+    "compare",
+}  # the reading methods that draw with the graphics card, and so cannot go on during a render
 
 history = []  # undo steps made here that can be taken back: (owner, label, mark of the user's work)
 undone = []  # the same steps after undo, for redo
@@ -282,6 +286,8 @@ def _give_up(job):
 def _wait_for_user(job):
     """True while a change has to wait. Gives up after a while and says why."""
     busy = interactive_operators()
+    if _render_in_the_way(job):
+        busy.append("a render")
     if unsettled and _unsaved_undo and (job.method == "undo" or job.client.owner != _unsaved_undo[0]):
         busy.append("a cancelled render")  # the undo step that is due now would keep its settings
     if not busy or job.waiting:  # a waiting job changes nothing
@@ -297,17 +303,39 @@ def _wait_for_user(job):
     return True
 
 
+def _render_in_the_way(job):
+    """A render runs that is not this job's own. It reads the scene on a thread of its own, so changing
+    or drawing the scene meanwhile can crash Blender. That is also what a render does that its client
+    gave up: Blender cannot stop it from outside, and it ends by itself."""
+    return (
+        job.method != "render" and bpy.app.is_job_running("RENDER") and (job.method in WRITES or job.method in DRAWING)
+    )
+
+
+def _read_must_wait(job):
+    """True while a read that draws has to wait for a render. Gives up after a while and says why."""
+    if job.method not in DRAWING or not _render_in_the_way(job):
+        return False
+    now = time.perf_counter()
+    job.blocked = job.blocked or now
+    if now - job.blocked > USER_PATIENCE:
+        _reads.remove(job)
+        _finish(job, False, {"message": "Blender is rendering; ask the user to wait for it or to press Esc"})
+    return True
+
+
 def _next_job():
     """Oldest request first, except that reads pass a write that has been running for long."""
     for queue in (_reads, _writes):
         while queue and queue[0].cancelled:
             _give_up(queue.popleft())
+    runnable = [job for job in list(_reads) if not _read_must_wait(job)]
     if not _writes or _wait_for_user(_writes[0]):
-        return _reads[0] if _reads else None
+        return runnable[0] if runnable else None
     write = _writes[0]
-    if not _reads:
+    if not runnable:
         return write
-    read = _reads[0]
+    read = runnable[0]
     if read.arrived < write.arrived or (write.started and time.perf_counter() - write.started > OVERTAKE):
         return read
     return write
@@ -325,6 +353,8 @@ def save_undo():
     global _unsaved_undo
     if _unsaved_undo is None:
         return
+    if bpy.app.is_job_running("RENDER"):
+        return  # writing the undo step reads the screen that the render is using; it follows later
     (owner, label, _), _unsaved_undo = _unsaved_undo, None
     if bpy.context.preferences.edit.use_global_undo:
         with _in_window():

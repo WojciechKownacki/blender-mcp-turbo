@@ -891,6 +891,36 @@ fn a_cancelled_render_leaves_no_settings_behind() {
     }
 }
 
+/// A render that its client gives up goes on in Blender, on a thread that reads the scene. A second
+/// assistant that deletes and makes objects at that moment crashed Blender within 150 rounds, in two
+/// runs of two. The changes now wait until the render has ended.
+#[test]
+#[ignore = "needs a running Blender"]
+fn changes_wait_for_a_render_that_was_given_up() {
+    let (_turn, mut client) = blender(CODEX);
+    let mut other = Client::start(CLAUDE, None);
+    let calls: Vec<Value> =
+        serde_json::from_str(include_str!("../docs/examples/island.json")).unwrap();
+    for call in calls.iter().take(15) {
+        client.call("run", json!({ "steps": call["steps"] }));
+    }
+    let folder = folder("given-up");
+    for round in 0..500u64 {
+        let path = folder.join(format!("{round}.png"));
+        let arguments = json!({ "path": path, "resolution": [320, 180], "samples": 64,
+            "engine": "CYCLES" });
+        let params = json!({ "name": "render", "arguments": arguments });
+        let id = client.submit("tools/call", params);
+        std::thread::sleep(Duration::from_micros(round % 10 * 4000));
+        client.notify("notifications/cancelled", json!({ "requestId": id }));
+        let location = [round % 7, 0, 3];
+        other.run(json!([{ "op": "box", "name": "X", "replace": true, "location": location }]));
+    }
+    let scene = other.call("scene", json!({ "limit": 1 }));
+    assert!(scene["matching"].as_u64().unwrap() > 15);
+    fs::remove_dir_all(&folder).ok();
+}
+
 #[test]
 #[ignore = "needs a running Blender"]
 fn curves_have_the_size_that_they_show() {
