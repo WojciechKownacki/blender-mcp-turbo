@@ -1179,6 +1179,18 @@ system = bpy.context.object.modifiers.new('P', 'PARTICLE_SYSTEM').particle_syste
 system.settings.count = 100
 system.settings.frame_end = 10
 system.settings.lifetime = 40
+# A cloth behind a Subdivision modifier, under a name with a letter outside ASCII.
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=10, y_subdivisions=10, size=3, location=(-5, 0, 3))
+bpy.context.object.name = 'Płótno'
+bpy.context.object.modifiers.new('Sub', 'SUBSURF')
+bpy.context.object.modifiers.new('Cloth', 'CLOTH')
+bpy.ops.mesh.primitive_ico_sphere_add(radius=1, location=(0, 5, 2))
+bpy.context.object.name = 'Hair'
+hair = bpy.context.object.modifiers.new('H', 'PARTICLE_SYSTEM').particle_system
+hair.settings.type = 'HAIR'
+hair.settings.count = 40
+hair.settings.hair_length = 0.6
+hair.use_hair_dynamics = True
 bpy.context.view_layer.update()
 ";
     client.call("python", json!({ "code": setup }));
@@ -1187,17 +1199,25 @@ import numpy as np
 scene = bpy.context.scene
 scene.frame_set(20)
 graph = bpy.context.evaluated_depsgraph_get()
-cloth = bpy.data.objects['Cloth'].evaluated_get(graph).to_mesh()
+def total(points):
+    return [round(float(v), 3) for v in np.array(points).sum(0)]
+def cloth(name):
+    return total([p.co[:] for p in bpy.data.objects[name].evaluated_get(graph).to_mesh().vertices])
 particles = bpy.data.objects['Emitter'].evaluated_get(graph).particle_systems[0].particles
+hair = bpy.data.objects['Hair'].evaluated_get(graph).particle_systems[0].particles
 result = [
-    [round(float(v), 3) for v in np.array([p.co[:] for p in cloth.vertices]).sum(0)],
-    [round(float(v), 3) for v in np.array([p.location[:] for p in particles]).sum(0)],
+    cloth('Cloth'),
+    total([p.location[:] for p in particles]),
+    cloth('Płótno'),
+    total([key.co[:] for p in hair for key in p.hair_keys]),
 ]
 ";
-    // In the window: the reference.
+    // In the window: the reference. bake_all leaves hair out, so its cache is baked on its own.
     client.call(
         "python",
-        json!({ "code": "bpy.ops.ptcache.bake_all(bake=True)" }),
+        json!({ "code": "bpy.ops.ptcache.bake_all(bake=True)
+with bpy.context.temp_override(point_cache=bpy.data.objects['Hair'].particle_systems[0].point_cache):
+    bpy.ops.ptcache.bake(bake=True)" }),
     );
     let wanted = client.call("python", json!({ "code": positions }))["result"].clone();
     client.call(
@@ -1207,17 +1227,19 @@ result = [
 
     let answer = client.call("bake", json!({ "frames": [1, 40] }));
     let baked = answer["baked"].as_array().unwrap();
-    assert_eq!(baked.len(), 2, "{answer}");
+    assert_eq!(baked.len(), 4, "{answer}");
     for entry in baked {
         assert!(entry["frames"].as_u64().unwrap() >= 40, "{entry}");
     }
     let folder = PathBuf::from(answer["folder"].as_str().unwrap());
-    assert!(fs::read_dir(&folder).unwrap().count() >= 80);
+    assert!(fs::read_dir(&folder).unwrap().count() >= 160);
     let external = "result = [bpy.data.objects['Cloth'].modifiers['Cloth'].point_cache.use_external, \
-        bpy.data.objects['Emitter'].modifiers['P'].particle_system.point_cache.use_external]";
+        bpy.data.objects['Emitter'].modifiers['P'].particle_system.point_cache.use_external, \
+        bpy.data.objects['Płótno'].modifiers['Cloth'].point_cache.use_external, \
+        bpy.data.objects['Hair'].modifiers['H'].particle_system.point_cache.use_external]";
     assert_eq!(
         client.call("python", json!({ "code": external }))["result"],
-        json!([true, true])
+        json!([true, true, true, true])
     );
 
     // The scene reads the baked frames: the same positions as after a bake in the window.
@@ -1229,4 +1251,76 @@ result = [
             .contains("frames is")
     );
     fs::remove_dir_all(folder).ok();
+}
+
+#[test]
+#[ignore = "needs a running Blender"]
+fn fluid_bakes_in_a_second_blender_and_replays_from_its_folder() {
+    let (_turn, mut client) = blender(CODEX);
+    let setup = "
+scene = bpy.context.scene
+scene.frame_start, scene.frame_end = 1, 20
+bpy.ops.mesh.primitive_cube_add(size=4, location=(0, 0, 2))
+domain = bpy.context.object
+domain.name = 'Domain'
+bpy.ops.object.modifier_add(type='FLUID')
+domain.modifiers['Fluid'].fluid_type = 'DOMAIN'
+settings = domain.modifiers['Fluid'].domain_settings
+settings.domain_type = 'LIQUID'
+settings.resolution_max = 32
+settings.cache_frame_start, settings.cache_frame_end = 1, 20
+settings.cache_type = 'ALL'
+settings.cache_directory = bpy.app.tempdir + 'fluid_window'
+bpy.ops.mesh.primitive_uv_sphere_add(radius=0.7, location=(0, 0, 2.5))
+bpy.ops.object.modifier_add(type='FLUID')
+flow = bpy.context.object.modifiers['Fluid']
+flow.fluid_type = 'FLOW'
+flow.flow_settings.flow_type = 'LIQUID'
+flow.flow_settings.flow_behavior = 'GEOMETRY'
+bpy.context.view_layer.update()
+";
+    client.call("python", json!({ "code": setup }));
+    // Playing the timeline up to frame 15 and reading the mesh of the domain.
+    let mesh = "
+import numpy as np
+for frame in range(1, 16):
+    bpy.context.scene.frame_set(frame)
+graph = bpy.context.evaluated_depsgraph_get()
+mesh = bpy.data.objects['Domain'].evaluated_get(graph).to_mesh()
+points = np.array([v.co[:] for v in mesh.vertices])
+result = [len(mesh.vertices), [round(float(v), 2) for v in points.sum(0)]]
+";
+    // In the window: the reference. The bake runs as a job, so wait until it has written the mesh.
+    client.call(
+        "python",
+        json!({ "code": "with bpy.context.temp_override(object=bpy.data.objects['Domain']):
+    bpy.ops.fluid.bake_all()" }),
+    );
+    let baked = "result = bpy.data.objects['Domain'].modifiers['Fluid'].domain_settings.has_cache_baked_mesh";
+    let began = Instant::now();
+    while client.call("python", json!({ "code": baked }))["result"] != json!(true) {
+        assert!(began.elapsed() < Duration::from_secs(60), "the bake in the window did not end");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let wanted = client.call("python", json!({ "code": mesh }))["result"].clone();
+    assert!(wanted[0].as_u64().unwrap() > 8, "{wanted}");
+    client.call(
+        "python",
+        json!({ "code": "with bpy.context.temp_override(object=bpy.data.objects['Domain']):
+    bpy.ops.fluid.free_all()
+bpy.data.objects['Domain'].modifiers['Fluid'].domain_settings.cache_directory = bpy.app.tempdir + 'fluid_free'" }),
+    );
+
+    let answer = client.call("bake", json!({ "frames": [1, 20] }));
+    assert_eq!(answer["baked"][0]["kind"], "fluid", "{answer}");
+    assert!(answer["baked"][0]["frames"].as_u64().unwrap() >= 20, "{answer}");
+
+    // A new simulation under other gravity would differ, so the same mesh comes from the folder.
+    client.call(
+        "python",
+        json!({ "code": "bpy.data.objects['Domain'].modifiers['Fluid'].domain_settings.gravity = (0, 0, -3)" }),
+    );
+    let got = client.call("python", json!({ "code": mesh }))["result"].clone();
+    assert!(same(&got, &wanted), "{got} against {wanted}");
+    fs::remove_dir_all(answer["folder"].as_str().unwrap()).ok();
 }

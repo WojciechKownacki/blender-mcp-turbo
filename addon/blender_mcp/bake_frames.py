@@ -25,23 +25,46 @@ def _cache(entry):
 
 def _bake():
     with open(os.path.join(folder, "job.json"), encoding="utf-8") as file:
-        entries = json.load(file)["caches"]
-    for entry in entries:
-        _cache(entry).use_disk_cache = True
+        job = json.load(file)
+    entries, fluids = job["caches"], job["fluids"]
+    scene = bpy.context.scene
+    domains = []
+    for number, entry in enumerate(fluids):
+        domain = bpy.data.objects[entry["object"]].modifiers[entry["modifier"]].domain_settings
+        domain.cache_directory = os.path.join(folder, "blendcache_scene", f"fluid{number}")
+        domain.cache_type = "REPLAY"
+        domains.append(domain)
+    for number, entry in enumerate(entries):
+        cache = _cache(entry)
+        cache.name = entry["name"] = f"mcp{number}"
+        cache.use_disk_cache = True
     world = bpy.context.scene.rigidbody_world
     if world:  # Blender cannot switch its cache to disk, and it would only be baked in vain
         world.enabled = False
     bpy.ops.ptcache.free_bake_all()
-    bpy.ops.ptcache.bake_all(bake=True)
-    written = sorted(os.listdir(os.path.join(folder, "blendcache_scene")))
+    for entry in entries:  # bake_all skips hair dynamics, so each cache is baked the way its panel does it
+        with bpy.context.temp_override(point_cache=_cache(entry)):
+            bpy.ops.ptcache.bake(bake=True)
+    for domain in domains:  # Blender bakes fluids in a job that does not run here; playing the frames writes them
+        for frame in range(domain.cache_frame_start, domain.cache_frame_end + 1):
+            scene.frame_set(frame)
+    written = sorted(os.listdir(os.path.join(folder, "blendcache_scene"))) if entries else []
     caches = []
     for entry in entries:
-        name = entry["object"].encode().hex().upper()
+        index = _cache(entry).index  # Blender numbers the cache when it writes the first frame
         mine = [
-            file for file in written if file.startswith(f"{name}_") and file.endswith(f"_{entry['index']:02d}.bphys")
+            file
+            for file in written
+            if file.startswith(f"{entry['name']}_") and file.endswith(f"_{index:02d}.bphys")
         ]
-        caches.append({"name": name, "index": entry["index"], "files": len(mine)})
-    return {"caches": caches}
+        caches.append({"name": entry["name"], "index": index, "files": len(mine)})
+    made = [
+        len(os.listdir(os.path.join(domain.cache_directory, "data")))
+        if os.path.isdir(os.path.join(domain.cache_directory, "data"))
+        else 0
+        for domain in domains
+    ]
+    return {"caches": caches, "fluids": [{"files": count} for count in made]}
 
 
 threading.Thread(target=_end_with_the_other_blender, daemon=True).start()
