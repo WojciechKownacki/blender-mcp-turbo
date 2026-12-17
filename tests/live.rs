@@ -361,12 +361,16 @@ fn strangers_are_turned_away() {
 fn broken_frames_and_lost_clients_leave_blender_working() {
     use std::io::Write;
     let (_turn, mut client) = blender(CODEX);
-    let mut stream = raw_connection();
-    welcome(&mut stream);
-    stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-        .unwrap();
-    assert!(read_frame(&mut stream).unwrap().0["error"].is_string());
+    // Text with more bytes than a frame prefix: if the connection is closed with part of it unread,
+    // Windows resets it, and about one answer in ten is lost. So it is tried many times.
+    for _ in 0..40 {
+        let mut stream = raw_connection();
+        welcome(&mut stream);
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .unwrap();
+        assert!(read_frame(&mut stream).unwrap().0["error"].is_string());
+    }
 
     let mut stream = raw_connection();
     welcome(&mut stream);

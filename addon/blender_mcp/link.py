@@ -28,6 +28,7 @@ MAX_BODY = 1024 * 1024 * 1024
 MAX_CLIENTS = 16
 HELLO_TIMEOUT = 5.0  # seconds a new connection has to prove that it knows the token
 SEND_TIMEOUT = 10.0  # replies are sent from the main thread, so a stuck client must not hold it
+DRAIN_TIME = 1.0  # seconds that a client may go on sending after it was told that its frame is wrong
 
 _listener = None
 _token = ""
@@ -100,6 +101,24 @@ def _limit_send_time(sock):
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, value)
 
 
+def _drain(client):
+    """Read what a client still sends, so that the error message reaches it.
+
+    Windows answers a socket that is closed with unread data by resetting the connection, and the
+    client may then lose the message that was sent just before, in the same way as with
+    `HTTP/1.1` sent by a browser.
+    """
+    deadline = time.monotonic() + DRAIN_TIME
+    try:
+        client.sock.shutdown(socket.SHUT_WR)
+        while (left := deadline - time.monotonic()) > 0:
+            client.sock.settimeout(left)
+            if not client.sock.recv(65536):
+                break
+    except OSError:
+        pass
+
+
 def _authenticate(client):
     client.sock.settimeout(HELLO_TIMEOUT)
     header, _ = read_frame(client.sock, MAX_HELLO, 0)
@@ -118,6 +137,7 @@ def _authenticate(client):
 def _serve(client):
     try:
         if not _authenticate(client):
+            _drain(client)
             return
         jobs.client_joined(client)
         while True:
@@ -130,6 +150,7 @@ def _serve(client):
                 jobs.submit(client, header, body)
     except FrameError as exc:
         client.send({"error": str(exc)})
+        _drain(client)
     except (OSError, ValueError):
         pass  # the client went away, or never authenticated in time
     finally:
