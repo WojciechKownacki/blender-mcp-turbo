@@ -825,8 +825,13 @@ fn curves_have_the_size_that_they_show() {
 #[ignore = "needs a running Blender"]
 fn keys_evaluate_the_scene_once_and_later_steps_see_them() {
     let (_turn, mut client) = blender(CODEX);
-    let count = "bpy.app.driver_namespace['count'] = []\n\
-        bpy.app.handlers.frame_change_post.append(lambda *_: bpy.app.driver_namespace['count'].append(1))";
+    // Blender evaluates the frame once more by itself, a moment after the request, when it gets to
+    // the notice that the frame has changed. Only the evaluations that the request makes are counted.
+    let count = "import sys\n\
+        jobs = next(m for n, m in sys.modules.items() if n.endswith('blender_mcp.jobs'))\n\
+        bpy.app.driver_namespace['count'] = []\n\
+        bpy.app.handlers.frame_change_post.append(\n\
+            lambda *_: jobs._current and bpy.app.driver_namespace['count'].append(1))";
     client.call("python", json!({ "code": count }));
     let slide = |target: &str| {
         json!({ "op": "keys", "target": target, "property": "location",
