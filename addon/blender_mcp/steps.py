@@ -6,6 +6,7 @@ import os
 import re
 
 import bpy
+import numpy as np
 from bpy_extras import view3d_utils
 from mathutils import Vector
 
@@ -235,6 +236,91 @@ def op(run, id, args=None, target=None, active=None, mode=None, elements=None, e
     if layer.objects.active:
         result["active"] = layer.objects.active.name
     return result
+
+
+# What a baked image holds that is not colour, and the socket of the material that takes the rest.
+FLAT_BAKES = {"NORMAL", "ROUGHNESS", "AO", "SHADOW", "POSITION", "UV", "DISPLACEMENT"}
+BAKE_SOCKETS = {"DIFFUSE": "Base Color", "ROUGHNESS": "Roughness", "EMIT": "Emission Color"}
+
+
+@step
+def bake(run, low, high=None, type="NORMAL", size=1024, image=None, samples=8, margin=8, cage_extrusion=0.03, use=True):
+    """Bake what `high` looks like into an image on `low`, in one go.
+
+    The image, the UV map and the image node that Blender asks for are made when they are missing,
+    the render engine and its samples are put back, and with `use` the result is plugged into the
+    material of `low`, a normal map through the node that it needs. Without `high` the object bakes itself.
+    """
+    target = targets(low)[0]
+    if target.type != "MESH":
+        raise ToolError(f"{target.name!r} is a {target.type} object; only a mesh can be baked to")
+    sources = [obj for obj in targets(high) if obj != target] if high is not None else []
+    type = type.upper()
+    if not isinstance(size, int) or not 16 <= size <= 8192:
+        raise ToolError("size is the side of the image in pixels, 16 to 8192")
+    if not target.data.uv_layers:
+        op(run, "uv.smart_project", target=target.name, mode="EDIT", elements="all", args={"island_margin": 0.01})
+    name = image or f"{target.name}_{type.lower()}"
+    picture = bpy.data.images.get(name) or bpy.data.images.new(name, size, size)
+    if tuple(picture.size) != (size, size):
+        picture.scale(size, size)
+    picture.colorspace_settings.name = "Non-Color" if type in FLAT_BAKES else "sRGB"
+    if not target.active_material:
+        shading.set_material(target, {"name": f"{target.name}_baked"})
+    tree = target.active_material.node_tree
+    node = next((n for n in tree.nodes if n.bl_idname == "ShaderNodeTexImage" and n.image == picture), None)
+    if node is None:
+        node = tree.nodes.new("ShaderNodeTexImage")
+        node.image = picture
+        node.location = (-700, -300)
+    for each in tree.nodes:
+        each.select = each is node
+    tree.nodes.active = node
+
+    layer, scene = bpy.context.view_layer, bpy.context.scene
+    if bpy.context.mode != "OBJECT" and layer.objects.active:
+        bpy.ops.object.mode_set(mode="OBJECT")
+    for obj in layer.objects:
+        obj.select_set(obj == target or obj in sources)
+    layer.objects.active = target
+    options = {
+        "type": type,
+        "margin": margin,
+        "use_selected_to_active": bool(sources),
+        "cage_extrusion": cage_extrusion,
+    }
+    if type == "DIFFUSE":
+        options["pass_filter"] = {"COLOR"}
+    before = (scene.render.engine, scene.cycles.samples)
+    scene.render.engine, scene.cycles.samples = "CYCLES", samples
+    try:
+        run_in_editor("VIEW_3D", lambda: bpy.ops.object.bake(**options))
+    except RuntimeError as exc:
+        raise ToolError(f"baking {type}: {str(exc).removeprefix('Error: ').strip()}") from None
+    finally:
+        scene.render.engine, scene.cycles.samples = before
+    shader = shading.first_node(tree, "ShaderNodeBsdfPrincipled")
+    if use and shader is not None and (type == "NORMAL" or type in BAKE_SOCKETS):
+        if type == "NORMAL":
+            bump = tree.nodes.new("ShaderNodeNormalMap")
+            bump.location = (-350, -300)
+            tree.links.new(node.outputs["Color"], bump.inputs["Color"])
+            tree.links.new(bump.outputs["Normal"], shader.inputs["Normal"])
+        else:
+            tree.links.new(node.outputs["Color"], shader.inputs[BAKE_SOCKETS[type]])
+    pixels = np.empty(len(picture.pixels), np.float32)
+    picture.pixels.foreach_get(pixels)
+    # Blender packs only what the image holds in its own memory, and a bake gets there when it is written.
+    picture.pixels.foreach_set(pixels)
+    picture.pack()
+    return {
+        "image": picture.name,
+        "size": size,
+        "type": type,
+        "to": target.name,
+        "from": [obj.name for obj in sources],
+        "variation": number(float(pixels.std())),
+    }
 
 
 def _select_elements(elements):

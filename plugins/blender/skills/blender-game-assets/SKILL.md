@@ -45,25 +45,18 @@ Triangles go where the outline is and where joints bend. Flat areas need none.
 ## UVs and baking
 
 - Hard objects: mark seams on sharp edges with `mark`, then `uv.unwrap`; or `uv.smart_project` for quick results. Organic ones: seams where nobody looks.
-- Detail of a heavy model goes into the normal map of a light one at the same place. The light one needs UVs and a material whose active node is an empty image; both are selected and the light one is active:
+- Detail of a heavy model goes into the normal map of a light one at the same place. One `bake` step does what Blender asks for: it makes the UV map, the image and its node when they are missing, bakes with Cycles at a few samples and puts the engine back, packs the image, and plugs it into the material of the light model (a normal map through the node it needs). `type` is NORMAL, DIFFUSE, ROUGHNESS, AO, EMIT and others of Blender; `size` is the side of the image; `cage_extrusion` is how far the rays start above the light surface (about 3 % of the size). The answer gives the image name and its `variation`, which is near 0 if nothing was written, for example because the models are too far apart.
 
 ```json
 [
   {"op": "sphere", "name": "Heavy", "radius": 0.5, "quads": 64, "smooth": true,
    "modifiers": [{"type": "DISPLACE", "strength": 0.02, "texture_coords": "LOCAL"}]},
   {"op": "sphere", "name": "Light", "radius": 0.5, "segments": 24, "rings": 12, "smooth": true, "material": {"name": "Baked", "roughness": 0.6}},
-  {"op": "call", "path": "data.images.new", "args": ["Relief", 512, 512], "as": "relief"},
-  {"op": "set", "path": "relief.colorspace_settings.name", "value": "Non-Color"},
-  {"op": "nodes", "tree": "material:Baked", "nodes": {"Target": {"type": "TexImage", "image": "Relief"}}},
-  {"op": "set", "path": "data.materials[\"Baked\"].node_tree.nodes.active", "value": "Target"},
-  {"op": "set", "path": "scene.render.engine", "value": "CYCLES"},
-  {"op": "set", "path": "scene.cycles.samples", "value": 4},
-  {"op": "op", "id": "object.bake", "target": ["Heavy", "Light"], "active": "Light", "args": {"type": "NORMAL", "use_selected_to_active": true, "cage_extrusion": 0.03}},
-  {"op": "material", "name": "Baked", "normal": {"image": "Relief"}}
+  {"op": "bake", "high": "Heavy", "low": "Light", "type": "NORMAL", "size": 512, "image": "Relief", "samples": 4, "cage_extrusion": 0.03}
 ]
 ```
 
-- `file` with `save` keeps baked images only if they are packed: `call` `data.images["Relief"].pack`.
+- `bake` packs the image, so that `file` with `save` keeps it. Painting by hand works as sculpting does (see the modelling skill): a texture slot with `paint.add_texture_paint_slot`, a brush from `brush.asset_activate`, then `paint.image_paint` with strokes of locations.
 
 ## Export
 

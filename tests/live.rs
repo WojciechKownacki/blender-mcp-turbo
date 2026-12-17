@@ -675,6 +675,73 @@ fn a_mesh_can_be_sculpted_with_a_brush_a_mask_and_levels() {
     );
 }
 
+/// Painting with strokes of locations, and baking a normal map from a heavy model to a light one in
+/// a single step that makes the UV map, the image and the node.
+#[test]
+#[ignore = "needs a running Blender"]
+fn a_texture_can_be_painted_and_a_normal_map_baked_in_one_step() {
+    let (_turn, mut client) = blender(CLAUDE);
+    let place = |name: &str, code: &str| {
+        let _ = name;
+        json!({ "code": code })
+    };
+    client.run(json!([
+        { "op": "sphere", "name": "Ball", "radius": 1, "quads": 16, "smooth": true },
+        { "op": "op", "id": "uv.smart_project", "target": "Ball", "mode": "EDIT", "elements": "all" },
+        { "op": "op", "id": "paint.add_texture_paint_slot", "target": "Ball", "mode": "TEXTURE_PAINT",
+          "args": { "type": "BASE_COLOR", "slot_type": "IMAGE", "name": "Paint", "width": 128,
+            "height": 128, "color": [1, 1, 1, 1] } },
+        { "op": "op", "id": "brush.asset_activate", "target": "Ball", "mode": "TEXTURE_PAINT",
+          "args": { "asset_library_type": "ESSENTIALS",
+            "relative_asset_identifier": "brushes/essentials_brushes-mesh_texture.blend/Brush/Paint Hard" } },
+        { "op": "set", "path": "context.tool_settings.image_paint.unified_paint_settings.color", "value": [0.9, 0.1, 0.1] },
+    ]));
+    let red = "import numpy as np\n\
+        pixels = np.array(bpy.data.images['Paint'].pixels).reshape(-1, 4)\n\
+        result = int(((pixels[:, 0] - pixels[:, 1]) > 0.3).sum())";
+    assert_eq!(client.call("python", place("before", red))["result"], 0);
+    let stroke: Vec<Value> = [
+        [0.61, -0.68, 0.41],
+        [0.72, -0.53, 0.44],
+        [0.82, -0.36, 0.45],
+    ]
+    .iter()
+    .map(|spot| json!({ "location": spot, "size": 40 }))
+    .collect();
+    client.run(
+        json!([{ "op": "op", "id": "paint.image_paint", "target": "Ball", "mode": "TEXTURE_PAINT",
+        "args": { "mode": "NORMAL", "stroke": stroke } }]),
+    );
+    let painted = client.call("python", place("after", red))["result"]
+        .as_u64()
+        .unwrap();
+    assert!(painted > 50, "{painted}");
+
+    // Neither the UV map nor the image nor the node exists for the light model.
+    client.call("replace_file", json!({ "action": "new" }));
+    let made = client.run(json!([
+        { "op": "sphere", "name": "Heavy", "radius": 0.5, "quads": 64, "smooth": true,
+          "modifiers": [{ "type": "DISPLACE", "strength": 0.05, "texture_coords": "LOCAL" }] },
+        { "op": "sphere", "name": "Light", "radius": 0.5, "segments": 24, "rings": 12, "smooth": true },
+        { "op": "bake", "high": "Heavy", "low": "Light", "type": "NORMAL", "size": 128,
+          "image": "Relief", "samples": 2 },
+    ]));
+    let baked = &made["results"][2];
+    assert_eq!(baked["image"], "Relief");
+    assert!(baked["variation"].as_f64().unwrap() > 0.01, "{baked}");
+    let engine = client.value("scene.render.engine");
+    assert_ne!(engine, "CYCLES");
+    let linked = "tree = bpy.data.objects['Light'].active_material.node_tree\n\
+        result = [bpy.data.images['Relief'].packed_file is not None, bpy.data.images['Relief'].colorspace_settings.name,\n\
+                  [n.bl_idname for n in tree.nodes if n.bl_idname in ('ShaderNodeNormalMap', 'ShaderNodeTexImage')],\n\
+                  len(bpy.data.objects['Light'].data.uv_layers)]";
+    let state = client.call("python", place("links", linked))["result"].clone();
+    assert_eq!(state[0], true);
+    assert_eq!(state[1], "Non-Color");
+    assert_eq!(state[3], 1);
+    assert_eq!(state[2].as_array().unwrap().len(), 2, "{state}");
+}
+
 #[test]
 #[ignore = "needs a running Blender"]
 fn a_million_vertices_pass_at_once() {

@@ -1,4 +1,4 @@
-# Sculpting
+# Sculpting and painting
 
 Sculpting works through operators of the `op` step, with `mode: "SCULPT"`. Three things are needed, in this order: a brush, strokes, and for fine detail more faces.
 
@@ -53,3 +53,26 @@ A MULTIRES modifier keeps the base mesh and stores each finer level on top, so t
 ```
 
 Then `levels`, `sculpt_levels` and `render_levels` of the modifier choose what is shown, sculpted and rendered. Without detail to keep, `object.voxel_remesh` gives an even mesh of any density in one go; `sculpt.mesh_filter` smooths or inflates the whole of it.
+
+## Painting a texture
+
+The same strokes paint an image on the model. It needs UVs, an image slot in the material, a brush and a colour:
+
+```json
+[
+  {"op": "sphere", "name": "Ball", "radius": 1, "quads": 16, "smooth": true},
+  {"op": "op", "id": "uv.smart_project", "target": "Ball", "mode": "EDIT", "elements": "all"},
+  {"op": "op", "id": "paint.add_texture_paint_slot", "target": "Ball", "mode": "TEXTURE_PAINT",
+   "args": {"type": "BASE_COLOR", "slot_type": "IMAGE", "name": "Paint", "width": 256, "height": 256, "color": [1, 1, 1, 1]}},
+  {"op": "op", "id": "brush.asset_activate", "target": "Ball", "mode": "TEXTURE_PAINT",
+   "args": {"asset_library_type": "ESSENTIALS", "relative_asset_identifier": "brushes/essentials_brushes-mesh_texture.blend/Brush/Paint Hard"}},
+  {"op": "set", "path": "context.tool_settings.image_paint.unified_paint_settings.color", "value": [0.9, 0.1, 0.1]},
+  {"op": "op", "id": "paint.image_paint", "target": "Ball", "mode": "TEXTURE_PAINT",
+   "args": {"mode": "NORMAL", "stroke": [
+     {"location": [0.61, -0.68, 0.41], "size": 40},
+     {"location": [0.72, -0.53, 0.44], "size": 40},
+     {"location": [0.82, -0.36, 0.45], "size": 40}]}}
+]
+```
+
+To bake the detail of a heavy model into a normal map or colours of a light one, use the `bake` step of the game-assets skill; it needs no brush.
